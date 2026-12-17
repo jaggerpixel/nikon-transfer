@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.NikonTransfer" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/darkroom_bg_canvas</item>
+        <item name="android:statusBarColor">@color/darkroom_bg_panel</item>
+        <item name="android:navigationBarColor">@color/darkroom_bg_canvas</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <color name="darkroom_bg_canvas">#FF0B0C0F</color>
+    <color name="darkroom_bg_panel">#FF121419</color>
+    <color name="nikon_gold">#FFF7C60C</color>
+</resources>

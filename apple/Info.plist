@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleDisplayName</key>
+    <string>尼康传图</string>
+    <key>CFBundleExecutable</key>
+    <string>NikonTransferApp</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.nikontransfer.mac</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>NikonTransfer</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>需要访问本地网络以发现并连接同一 Wi-Fi 或相机热点中的尼康相机（PTP/IP）。</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_ptp._tcp</string>
+        <string>_nikon._tcp</string>
+    </array>
+</dict>
+</plist>

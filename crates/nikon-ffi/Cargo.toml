@@ -1,0 +1,18 @@
+[package]
+name = "nikon-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "UniFFI 跨端绑定层（为 Android Kotlin 与 macOS Swift 提供统一原生传图接口）"
+
+[lib]
+name = "nikon_ffi"
+crate-type = ["staticlib", "cdylib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/uniffi_bindgen.rs"
+
+[dependencies]
+nikon-ptpip = { path = "../nikon-ptpip" }
+uniffi = { version = "0.28", features = ["cli"] }

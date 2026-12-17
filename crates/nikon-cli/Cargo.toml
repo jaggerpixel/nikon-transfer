@@ -1,0 +1,9 @@
+[package]
+name = "nikon-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "尼康 PTP/IP 无线传图本地调试命令行工具"
+
+[dependencies]
+nikon-ptpip = { path = "../nikon-ptpip" }

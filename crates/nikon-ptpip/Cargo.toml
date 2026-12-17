@@ -1,0 +1,9 @@
+[package]
+name = "nikon-ptpip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "尼康相机 PTP/IP 无线传图核心引擎（含配对、0x9434 极速目录、NEF 内嵌预览提取、分片断点续传）"
+
+[dependencies]
+# 故意保持纯 std 零第三方依赖，方便 Android NDK / macOS Universal 交叉编译与最小体积打包

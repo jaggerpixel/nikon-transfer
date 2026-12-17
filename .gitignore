@@ -1,0 +1,20 @@
+# macOS
+.DS_Store
+
+# Rust
+/target/
+
+# Android
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/jniLibs/
+*.apk
+*.aab
+
+# Apple / Swift
+apple/.build/
+apple/build/
+apple/Generated/
