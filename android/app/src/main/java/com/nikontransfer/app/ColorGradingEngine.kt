@@ -59,15 +59,15 @@ object ColorGradingEngine {
                 subtitle = "通透高光 · 清冷蓝绿 · 柔和肤色",
                 dim = 17,
             ) { r, g, b ->
-                val lift = 0.035f
-                var rr = r.pow(0.92f) * 0.97f + lift
-                var gg = g.pow(0.94f) * 0.98f + lift * 1.05f
-                var bb = b.pow(0.90f) * 1.02f + lift * 1.25f
+                val lift = 0.055f
+                var rr = r.pow(0.88f) * 0.92f + lift * 0.85f
+                var gg = g.pow(0.90f) * 0.98f + lift * 1.15f
+                var bb = b.pow(0.85f) * 1.05f + lift * 1.45f
                 val lum = 0.299f * rr + 0.587f * gg + 0.114f * bb
-                rr = mix(lum, rr, 0.90f)
-                gg = mix(lum, gg, 0.92f)
-                bb = mix(lum, bb, 0.96f)
-                floatArrayOf(sCurve(rr, 0.08f), sCurve(gg, 0.08f), sCurve(bb, 0.05f))
+                rr = mix(lum, rr, 0.78f)
+                gg = mix(lum, gg, 0.84f)
+                bb = mix(lum, bb, 0.94f)
+                floatArrayOf(sCurve(rr, 0.06f), sCurve(gg, 0.08f), sCurve(bb, 0.04f))
             },
             buildPreset(
                 id = "builtin.kodak_warm",
@@ -75,14 +75,16 @@ object ColorGradingEngine {
                 subtitle = "琥珀高光 · 柔和暗部 · 黄金人像",
                 dim = 17,
             ) { r, g, b ->
-                val cr = sCurve(r, 0.20f)
-                val cg = sCurve(g, 0.18f)
-                val cb = sCurve(b, 0.16f)
-                val rr = min(1f, cr * 1.05f + 0.025f)
-                val gg = min(1f, cg * 1.01f + 0.015f)
-                val bb = max(0f, cb * 0.90f + 0.03f * (1f - cb))
-                val lum = 0.299f * rr + 0.587f * gg + 0.114f * bb
-                floatArrayOf(mix(lum, rr, 1.08f), mix(lum, gg, 1.05f), mix(lum, bb, 0.95f))
+                val cr = sCurve(r, 0.26f)
+                val cg = sCurve(g, 0.22f)
+                val cb = sCurve(b, 0.18f)
+                val lum = 0.299f * cr + 0.587f * cg + 0.114f * cb
+                val sh = max(0f, 1f - lum * 1.5f)
+                val rr = min(1f, cr * 1.10f + 0.04f - 0.015f * sh)
+                val gg = min(1f, cg * 1.01f + 0.02f)
+                val bb = max(0f, cb * 0.78f + 0.04f * sh)
+                val nLum = 0.299f * rr + 0.587f * gg + 0.114f * bb
+                floatArrayOf(mix(nLum, rr, 1.16f), mix(nLum, gg, 1.08f), mix(nLum, bb, 0.88f))
             },
             buildPreset(
                 id = "builtin.classic_chrome",
@@ -90,15 +92,18 @@ object ColorGradingEngine {
                 subtitle = "电影叙事感 · 内敛饱和 · 青蓝阴影",
                 dim = 17,
             ) { r, g, b ->
-                var rr = sCurve(r, 0.26f)
-                var gg = sCurve(g, 0.24f)
-                var bb = sCurve(b, 0.22f)
+                var rr = sCurve(r, 0.36f)
+                var gg = sCurve(g, 0.32f)
+                var bb = sCurve(b, 0.26f)
                 val lum = 0.299f * rr + 0.587f * gg + 0.114f * bb
-                rr = mix(lum, rr, 0.80f)
-                gg = mix(lum, gg, 0.84f)
-                bb = mix(lum, bb, 0.88f)
-                val shadowW = (1f - lum).coerceIn(0f, 1f)
-                bb = min(1f, bb + 0.025f * shadowW)
+                rr = mix(lum, rr, 0.68f)
+                gg = mix(lum, gg, 0.76f)
+                bb = mix(lum, bb, 0.82f)
+                val shadowW = max(0f, 1f - lum * 1.6f)
+                val highW = max(0f, (lum - 0.45f) * 1.6f)
+                rr = rr + 0.04f * highW - 0.04f * shadowW
+                gg = gg + 0.02f * highW + 0.01f * shadowW
+                bb = min(1f, bb + 0.07f * shadowW - 0.04f * highW)
                 floatArrayOf(rr, gg, bb)
             },
             buildPreset(
@@ -108,12 +113,13 @@ object ColorGradingEngine {
                 dim = 17,
             ) { r, g, b ->
                 val lum = 0.299f * r + 0.587f * g + 0.114f * b
-                val highlight = lum.pow(1.1f)
-                val shadow = 1f - lum
-                val rr = sCurve(r + 0.08f * highlight - 0.05f * shadow, 0.22f)
-                val gg = sCurve(g + 0.02f * highlight + 0.01f * shadow, 0.20f)
-                val bb = sCurve(b - 0.07f * highlight + 0.09f * shadow, 0.22f)
-                floatArrayOf(rr, gg, bb)
+                val shadow = max(0f, (0.58f - lum) / 0.58f)
+                val highlight = max(0f, (lum - 0.35f) / 0.65f)
+                val rr = sCurve(r * 0.96f + 0.16f * highlight - 0.12f * shadow, 0.32f)
+                val gg = sCurve(g * 0.98f + 0.04f * highlight + 0.04f * shadow, 0.28f)
+                val bb = sCurve(b * 0.96f - 0.17f * highlight + 0.18f * shadow, 0.30f)
+                val nLum = 0.299f * rr + 0.587f * gg + 0.114f * bb
+                floatArrayOf(mix(nLum, rr, 1.15f), mix(nLum, gg, 1.05f), mix(nLum, bb, 1.15f))
             },
             buildPreset(
                 id = "builtin.leica_mono",
@@ -121,9 +127,9 @@ object ColorGradingEngine {
                 subtitle = "深沉黑位 · 细腻灰阶 · 街头纪实",
                 dim = 17,
             ) { r, g, b ->
-                val y = 0.25f * r + 0.65f * g + 0.10f * b
-                val crisp = sCurve(y, 0.36f)
-                floatArrayOf(crisp, crisp, crisp)
+                val y = 0.36f * r + 0.54f * g + 0.10f * b
+                val crisp = sCurve(y, 0.55f)
+                floatArrayOf(crisp, crisp * 0.99f, crisp * 0.97f)
             },
             buildPreset(
                 id = "builtin.cinestill_800t",
@@ -132,11 +138,11 @@ object ColorGradingEngine {
                 dim = 17,
             ) { r, g, b ->
                 val lum = 0.299f * r + 0.587f * g + 0.114f * b
-                val sh = max(0f, 1f - lum * 1.6f)
-                val hi = max(0f, (lum - 0.55f) * 2.0f)
-                val rr = sCurve(r * 0.94f + 0.11f * hi - 0.03f * sh, 0.22f)
-                val gg = sCurve(g * 0.98f + 0.02f * hi + 0.03f * sh, 0.20f)
-                val bb = sCurve(b * 1.03f - 0.03f * hi + 0.07f * sh, 0.18f)
+                val sh = max(0f, (0.55f - lum) / 0.55f)
+                val hi = max(0f, (lum - 0.50f) / 0.50f)
+                val rr = sCurve(r * 0.88f + 0.20f * hi - 0.09f * sh, 0.28f)
+                val gg = sCurve(g * 0.99f + 0.02f * hi + 0.06f * sh, 0.24f)
+                val bb = sCurve(b * 1.06f - 0.08f * hi + 0.14f * sh, 0.22f)
                 floatArrayOf(rr, gg, bb)
             },
             buildPreset(
@@ -145,15 +151,15 @@ object ColorGradingEngine {
                 subtitle = "奶油肤色 · 温和粉调 · 柔和太阳感",
                 dim = 17,
             ) { r, g, b ->
-                val lift = 0.022f
-                var rr = r.pow(0.95f) * 1.02f + lift
-                var gg = g.pow(0.97f) * 0.99f + lift
-                var bb = b.pow(0.98f) * 0.95f + lift * 1.1f
+                val lift = 0.038f
+                var rr = r.pow(0.90f) * 1.06f + lift
+                var gg = g.pow(0.94f) * 0.98f + lift * 0.95f
+                var bb = b.pow(0.96f) * 0.88f + lift * 1.15f
                 val lum = 0.299f * rr + 0.587f * gg + 0.114f * bb
-                rr = mix(lum, rr, 0.94f)
-                gg = mix(lum, gg, 0.93f)
-                bb = mix(lum, bb, 0.90f)
-                floatArrayOf(sCurve(rr, 0.12f), sCurve(gg, 0.12f), sCurve(bb, 0.10f))
+                rr = mix(lum, rr, 0.92f)
+                gg = mix(lum, gg, 0.88f)
+                bb = mix(lum, bb, 0.84f)
+                floatArrayOf(sCurve(rr, 0.16f), sCurve(gg, 0.16f), sCurve(bb, 0.12f))
             },
             buildPreset(
                 id = "builtin.pro400h",
@@ -161,15 +167,15 @@ object ColorGradingEngine {
                 subtitle = "日系清透 · 青绿草木 · 通透灰阶",
                 dim = 17,
             ) { r, g, b ->
-                val lift = 0.028f
-                var rr = r * 0.95f + lift * 0.9f
-                var gg = g * 1.01f + lift * 1.15f
-                var bb = b * 1.00f + lift * 1.1f
+                val lift = 0.045f
+                var rr = r * 0.89f + lift * 0.8f
+                var gg = g.pow(0.94f) * 1.04f + lift * 1.25f
+                var bb = b.pow(0.93f) * 1.02f + lift * 1.2f
                 val lum = 0.299f * rr + 0.587f * gg + 0.114f * bb
-                rr = mix(lum, rr, 0.88f)
+                rr = mix(lum, rr, 0.82f)
                 gg = mix(lum, gg, 0.94f)
-                bb = mix(lum, bb, 0.93f)
-                floatArrayOf(sCurve(rr, 0.10f), sCurve(gg, 0.10f), sCurve(bb, 0.08f))
+                bb = mix(lum, bb, 0.92f)
+                floatArrayOf(sCurve(rr, 0.12f), sCurve(gg, 0.12f), sCurve(bb, 0.08f))
             },
             buildPreset(
                 id = "builtin.hk_wong",
@@ -178,13 +184,30 @@ object ColorGradingEngine {
                 dim = 17,
             ) { r, g, b ->
                 val lum = 0.299f * r + 0.587f * g + 0.114f * b
-                val sh = max(0f, 1f - lum * 1.5f)
-                val rr = sCurve(r * 0.96f + 0.02f - 0.02f * sh, 0.20f)
-                val gg = sCurve(g * 1.03f + 0.025f + 0.03f * sh, 0.22f)
-                val bb = sCurve(b * 0.88f + 0.01f * sh, 0.18f)
+                val sh = max(0f, (0.60f - lum) / 0.60f)
+                val rr = sCurve(r * 0.92f + 0.02f - 0.05f * sh, 0.28f)
+                val gg = sCurve(g * 1.07f + 0.045f + 0.08f * sh, 0.30f)
+                val bb = sCurve(b * 0.78f + 0.02f * sh, 0.22f)
                 val nLum = 0.299f * rr + 0.587f * gg + 0.114f * bb
-                floatArrayOf(mix(nLum, rr, 0.90f), mix(nLum, gg, 0.94f), mix(nLum, bb, 0.84f))
+                floatArrayOf(mix(nLum, rr, 0.88f), mix(nLum, gg, 0.96f), mix(nLum, bb, 0.78f))
             },
+        )
+    }
+
+    /**
+     * 将从 `.NP3`/`.NCP` 转换出的 17³ RGB 浮点数组包装成可直接套色/导出的滤镜预设
+     */
+    fun fromNp3Preset(parsed: ParsedNp3Preset, displayTitle: String = parsed.name): ColorPresetItem {
+        val dim = 17
+        val expected = dim * dim * dim * 3
+        require(parsed.lut17Rgb.size == expected) { "NP3 3D LUT 数据长度无效" }
+        return ColorPresetItem(
+            id = "np3.$displayTitle.${abs(parsed.dataset.contentHashCode())}",
+            name = displayTitle,
+            subtitle = "尼康云创 .NP3 配方 (${parsed.version})",
+            cubeDimension = dim,
+            rgbData = parsed.lut17Rgb,
+            isBuiltin = false,
         )
     }
 
@@ -280,10 +303,15 @@ object ColorGradingEngine {
             return source
         }
 
-        val w = source.width
-        val h = source.height
+        val safeSource = if (source.config == Bitmap.Config.ARGB_8888) {
+            source
+        } else {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        val w = safeSource.width
+        val h = safeSource.height
         val pixels = IntArray(w * h)
-        source.getPixels(pixels, 0, w, 0, 0, w, h)
+        safeSource.getPixels(pixels, 0, w, 0, 0, w, h)
 
         val dim = preset.cubeDimension
         val cube = preset.rgbData

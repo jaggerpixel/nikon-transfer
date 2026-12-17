@@ -120,6 +120,7 @@ fun NikonTransferScreen(
     onSelectBundledRecipe: (BundledRecipeItem) -> Unit,
     onWriteBuiltinPc: (BuiltinCameraPcPreset, Int) -> Unit,
     onWriteLoadedNp3: (Int) -> Unit,
+    onApplyLoadedNp3ToPreview: () -> Unit,
     onClearPcSlot: (Int) -> Unit,
 ) {
     val context = LocalContext.current
@@ -448,6 +449,13 @@ fun NikonTransferScreen(
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(),
                                     )
+                                } else if (item.handle in state.failedThumbnails) {
+                                    Icon(
+                                        imageVector = if (item.kind == CameraMediaKind.VIDEO) Icons.Default.Videocam else Icons.Default.Photo,
+                                        contentDescription = null,
+                                        tint = DarkroomPalette.TextSecondary.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(28.dp).align(Alignment.Center),
+                                    )
                                 } else {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(20.dp).align(Alignment.Center),
@@ -696,7 +704,7 @@ fun NikonTransferScreen(
                                     Text("机身 C1–C9", color = DarkroomPalette.TextSecondary, fontSize = 11.sp)
                                 }
                                 TextButton(onClick = onPickCubeFile, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                                    Text("+ .cube", color = DarkroomPalette.NikonGold, fontSize = 11.sp)
+                                    Text("+ .cube/.NP3", color = DarkroomPalette.NikonGold, fontSize = 11.sp)
                                 }
                             }
 
@@ -979,13 +987,21 @@ fun NikonTransferScreen(
                                                 Text("已选配方：${np3.name} (v${np3.version})", color = DarkroomPalette.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                                 Text("DataSet ${np3.dataset.size}B · Base=${np3.baseId}", color = DarkroomPalette.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                                             }
-                                            Button(
-                                                onClick = { onWriteLoadedNp3(state.selectedPcSlotIndex) },
-                                                enabled = !state.isPcBusy && state.connectedCameraName != null,
-                                                colors = ButtonDefaults.buttonColors(containerColor = DarkroomPalette.NikonGold, contentColor = Color.Black),
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            ) {
-                                                Text("写入 C${state.selectedPcSlotIndex}", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                OutlinedButton(
+                                                    onClick = onApplyLoadedNp3ToPreview,
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text("套色预览", fontSize = 11.sp, color = DarkroomPalette.NikonGold)
+                                                }
+                                                Button(
+                                                    onClick = { onWriteLoadedNp3(state.selectedPcSlotIndex) },
+                                                    enabled = !state.isPcBusy && state.connectedCameraName != null,
+                                                    colors = ButtonDefaults.buttonColors(containerColor = DarkroomPalette.NikonGold, contentColor = Color.Black),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text("写入 C${state.selectedPcSlotIndex}", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                }
                                             }
                                         }
 

@@ -150,6 +150,7 @@ pub struct FfiParsedNp3 {
     pub hue: i8,
     pub sharpening: i8,
     pub clarity: i8,
+    pub lut17_rgb: Vec<f32>,
     pub warnings: Vec<String>,
 }
 
@@ -551,6 +552,7 @@ impl From<ParsedNp3Preset> for FfiParsedNp3 {
             hue: v.hue,
             sharpening: v.sharpening,
             clarity: v.clarity,
+            lut17_rgb: v.lut17_rgb,
             warnings: v.warnings,
         }
     }

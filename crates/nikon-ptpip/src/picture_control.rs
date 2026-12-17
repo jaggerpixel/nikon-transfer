@@ -31,8 +31,8 @@ pub struct PictureControlSlotInfo {
     pub has_custom_curve: bool,
 }
 
-/// 解析后的 `.NP3` 色彩方案（同时产出兼容 Z7 II 写入的 DataSet 与诊断警告）
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 解析后的 `.NP3` 色彩方案（同时产出兼容机身写入的 DataSet 与 17³ 软件套色 3D LUT）
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParsedNp3Preset {
     /// 截断为 <=19 个可显示 ASCII 字符的机身槽位名称
     pub name: String,
@@ -51,6 +51,8 @@ pub struct ParsedNp3Preset {
     pub hue: i8,
     pub sharpening: i8,
     pub clarity: i8,
+    /// 由完整 NP3 参数（基础校准 + 0x0002 曲线 + 0x1900~0x1E00 + 0x1F00 色彩混合器 + 0x2000 三向调色）生成的 17×17×17 RGB 3D LUT（长度 = 17³ * 3）
+    pub lut17_rgb: Vec<f32>,
     /// 降级或裁剪警告列表
     pub warnings: Vec<String>,
 }
@@ -173,43 +175,62 @@ pub fn parse_np3(bytes: &[u8]) -> Result<ParsedNp3Preset> {
     let copy_n = ascii_bytes.len().min(19);
     ds[2..2 + copy_n].copy_from_slice(&ascii_bytes[..copy_n]);
 
-    let quick_adj = (read_np3_signed(&tags, 0x1500, true) + 10).clamp(0, 100);
+    let quick_adj = (read_np3_signed_opt(&tags, 0x1500, true).unwrap_or(0) + 10).clamp(0, 100);
     // DataSet 第 24 字节硬件校验区间严格为 -2..=2（超出会被 Z7 II 固件拒收）
-    let sharpening = read_np3_signed(&tags, 0x1400, true).clamp(-2, 2) as i8;
-    let mid_sharp = read_np3_signed(&tags, 0x0600, false).clamp(-12, 36) as i8;
-    let clarity = read_np3_signed(&tags, 0x1600, false).clamp(-20, 20) as i8;
-    let clarity2 = read_np3_signed(&tags, 0x0700, false).clamp(-20, 20) as i8;
+    let sharpening = read_np3_signed_opt(&tags, 0x1400, true)
+        .unwrap_or(0)
+        .clamp(-2, 2) as i8;
+    let mid_sharp = read_np3_signed_opt(&tags, 0x0600, true)
+        .unwrap_or(0)
+        .clamp(-12, 36) as i8;
+    let clarity = read_np3_signed_opt(&tags, 0x1600, true)
+        .unwrap_or(0)
+        .clamp(-20, 20) as i8;
+    let clarity2 = read_np3_signed_opt(&tags, 0x0700, true)
+        .unwrap_or(0)
+        .clamp(-20, 20) as i8;
 
-    let raw_contrast = if tags.contains_key(&0x0800) {
-        read_np3_signed(&tags, 0x0800, true)
+    // 0310 Flexible Color 中 0x0800/0x0A00 常为 [0xFF, 0x04] 占位，必须回退读取 0x1900/0x1E00！
+    let raw_contrast_opt = read_np3_signed_opt(&tags, 0x0800, true);
+    let flex_contrast_opt = read_np3_signed_opt(&tags, 0x1900, true);
+    let (raw_contrast, contrast_is_100_scale) = if let Some(v) = raw_contrast_opt {
+        (v, false)
+    } else if let Some(v) = flex_contrast_opt {
+        (v, true)
     } else {
-        read_np3_signed(&tags, 0x1900, false)
+        (0, is_flexible_color)
     };
-    let contrast = (if is_flexible_color {
+    let contrast = (if contrast_is_100_scale {
         ((raw_contrast as f64) * 12.0 / 100.0).round() as i32
     } else {
         raw_contrast
     })
     .clamp(-12, 12) as i8;
 
-    let brightness = read_np3_signed(&tags, 0x0900, true).clamp(-6, 6) as i8;
+    let brightness_raw = read_np3_signed_opt(&tags, 0x0900, true).unwrap_or(0);
+    let brightness = brightness_raw.clamp(-6, 6) as i8;
 
-    let raw_sat = if tags.contains_key(&0x0A00) {
-        read_np3_signed(&tags, 0x0A00, true)
+    let raw_sat_opt = read_np3_signed_opt(&tags, 0x0A00, true);
+    let flex_sat_opt = read_np3_signed_opt(&tags, 0x1E00, true);
+    let (raw_sat, sat_is_100_scale) = if let Some(v) = raw_sat_opt {
+        (v, false)
+    } else if let Some(v) = flex_sat_opt {
+        (v, true)
     } else {
-        read_np3_signed(&tags, 0x1E00, false)
+        (0, is_flexible_color)
     };
-    let saturation = (if is_flexible_color {
+    let saturation = (if sat_is_100_scale {
         ((raw_sat as f64) * 12.0 / 100.0).round() as i32
     } else {
         raw_sat
     })
     .clamp(-12, 12) as i8;
 
-    let hue = read_np3_signed(&tags, 0x0B00, true).clamp(-12, 12) as i8;
-    let filter_fx = read_np3_signed(&tags, 0x0C00, true).clamp(0, 4) as u8;
-    let toning = read_np3_signed(&tags, 0x0D00, true).clamp(0, 8) as u8;
-    let toning_sat = read_np3_signed(&tags, 0x0E00, true).clamp(0, 28) as u8;
+    let hue_raw = read_np3_signed_opt(&tags, 0x0B00, true).unwrap_or(0);
+    let hue = hue_raw.clamp(-12, 12) as i8;
+    let filter_fx = read_np3_signed_opt(&tags, 0x0C00, true).unwrap_or(0).clamp(0, 4) as u8;
+    let toning = read_np3_signed_opt(&tags, 0x0D00, true).unwrap_or(0).clamp(0, 8) as u8;
+    let toning_sat = read_np3_signed_opt(&tags, 0x0E00, true).unwrap_or(0).clamp(0, 28) as u8;
 
     ds[22] = quick_adj as u8;
     ds[24] = sharpening as u8;
@@ -229,6 +250,32 @@ pub fn parse_np3(bytes: &[u8]) -> Result<ParsedNp3Preset> {
         ds[36..36 + curve.len()].copy_from_slice(curve);
     }
 
+    let flex_params = Np3ColorParams {
+        base_id,
+        curve_578: curve_bytes,
+        contrast_norm: if contrast_is_100_scale {
+            (raw_contrast as f32) / 100.0
+        } else {
+            (raw_contrast as f32) / 12.0
+        },
+        highlights_norm: read_np3_signed_opt(&tags, 0x1A00, true).unwrap_or(0) as f32 / 100.0,
+        shadows_norm: read_np3_signed_opt(&tags, 0x1B00, true).unwrap_or(0) as f32 / 100.0,
+        whites_norm: read_np3_signed_opt(&tags, 0x1C00, true).unwrap_or(0) as f32 / 100.0,
+        blacks_norm: read_np3_signed_opt(&tags, 0x1D00, true).unwrap_or(0) as f32 / 100.0,
+        brightness_norm: (brightness_raw as f32) / 6.0,
+        saturation_norm: if sat_is_100_scale {
+            (raw_sat as f32) / 100.0
+        } else {
+            (raw_sat as f32) / 12.0
+        },
+        hue_deg: (hue_raw as f32) * 1.5,
+        toning,
+        toning_sat,
+        color_blender: tags.get(&0x1F00).copied(),
+        color_grading: tags.get(&0x2000).copied(),
+    };
+    let lut17_rgb = synthesize_np3_lut17(&flex_params);
+
     Ok(ParsedNp3Preset {
         name: ascii_name,
         version,
@@ -241,6 +288,7 @@ pub fn parse_np3(bytes: &[u8]) -> Result<ParsedNp3Preset> {
         hue,
         sharpening,
         clarity,
+        lut17_rgb,
         warnings,
     })
 }
@@ -352,6 +400,23 @@ fn parse_classic_ncp_tags(tags: &HashMap<u32, &[u8]>) -> Result<ParsedNp3Preset>
         ds[36..36 + curve.len()].copy_from_slice(curve);
     }
 
+    let lut17_rgb = synthesize_np3_lut17(&Np3ColorParams {
+        base_id,
+        curve_578: curve_bytes,
+        contrast_norm: (contrast as f32) / 12.0,
+        highlights_norm: 0.0,
+        shadows_norm: 0.0,
+        whites_norm: 0.0,
+        blacks_norm: 0.0,
+        brightness_norm: (brightness as f32) / 6.0,
+        saturation_norm: (saturation as f32) / 12.0,
+        hue_deg: (hue as f32) * 1.5,
+        toning: 0,
+        toning_sat: 0,
+        color_blender: None,
+        color_grading: None,
+    });
+
     Ok(ParsedNp3Preset {
         name: ascii_name,
         version,
@@ -364,6 +429,7 @@ fn parse_classic_ncp_tags(tags: &HashMap<u32, &[u8]>) -> Result<ParsedNp3Preset>
         hue,
         sharpening,
         clarity: 0,
+        lut17_rgb,
         warnings,
     })
 }
@@ -387,18 +453,310 @@ fn map_np3_base_to_dataset(np3_base: u16) -> Option<u16> {
     }
 }
 
-fn read_np3_signed(tags: &HashMap<u32, &[u8]>, tag: u32, check_special: bool) -> i32 {
-    let Some(raw) = tags.get(&tag) else {
-        return 0;
-    };
+fn read_np3_signed_opt(tags: &HashMap<u32, &[u8]>, tag: u32, check_special: bool) -> Option<i32> {
+    let raw = tags.get(&tag)?;
     if raw.is_empty() {
-        return 0;
+        return None;
     }
     let b = raw[0];
-    if check_special && (b == 1 || b == 0xFF) {
-        return 0;
+    if check_special && (b == 0xFF || (b == 1 && raw.get(1).copied().unwrap_or(1) == 1) || b == 1) {
+        return None;
     }
-    (b as i32) - 128
+    Some((b as i32) - 128)
+}
+
+struct Np3ColorParams<'a> {
+    base_id: u16,
+    curve_578: Option<&'a [u8]>,
+    contrast_norm: f32,
+    highlights_norm: f32,
+    shadows_norm: f32,
+    whites_norm: f32,
+    blacks_norm: f32,
+    brightness_norm: f32,
+    saturation_norm: f32,
+    hue_deg: f32,
+    toning: u8,
+    toning_sat: u8,
+    color_blender: Option<&'a [u8]>,
+    color_grading: Option<&'a [u8]>,
+}
+
+/// 将完整 `.NP3`/`.NCP` 参数与自定义曲线/色彩混合器/三向调色合成为 17³ RGB 3D LUT（R 最快，B 最慢）
+fn synthesize_np3_lut17(p: &Np3ColorParams<'_>) -> Vec<f32> {
+    const DIM: usize = 17;
+    let mut out = Vec::with_capacity(DIM * DIM * DIM * 3);
+    let denom = (DIM - 1) as f32;
+
+    for b_idx in 0..DIM {
+        let b0 = b_idx as f32 / denom;
+        for g_idx in 0..DIM {
+            let g0 = g_idx as f32 / denom;
+            for r_idx in 0..DIM {
+                let r0 = r_idx as f32 / denom;
+                let (mut r, mut g, mut b) = (r0, g0, b0);
+
+                // 1. 基础 Picture Control 性格映射
+                match p.base_id {
+                    3 => {
+                        // Vivid
+                        r = s_curve(r, 0.14);
+                        g = s_curve(g, 0.14);
+                        b = s_curve(b, 0.14);
+                        let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                        r = lerp(lum, r, 1.18);
+                        g = lerp(lum, g, 1.18);
+                        b = lerp(lum, b, 1.18);
+                    }
+                    2 | 7 => {
+                        // Neutral / Flat
+                        r = lerp(r, r.powf(0.95), 0.15);
+                        g = lerp(g, g.powf(0.95), 0.15);
+                        b = lerp(b, b.powf(0.95), 0.15);
+                    }
+                    5 => {
+                        // Portrait
+                        let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                        r = lerp(lum, r, 0.94);
+                        g = lerp(lum, g, 0.94);
+                        b = lerp(lum, b, 0.92);
+                    }
+                    6 => {
+                        // Landscape
+                        let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                        r = lerp(lum, r, 1.06);
+                        g = lerp(lum, g, 1.14);
+                        b = lerp(lum, b, 1.16);
+                    }
+                    _ => {}
+                }
+
+                // 2. 0x0002 256 级 16-bit 尼康自定义色调曲线（保持颜色比率避免偏色过重）
+                if let Some(curve) = p.curve_578 {
+                    let lum = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
+                    let curved_lum = sample_nikon_curve_578(curve, lum);
+                    if lum > 1e-4 {
+                        let ratio = (curved_lum / lum).clamp(0.25, 2.8);
+                        r = lerp(sample_nikon_curve_578(curve, r), (r * ratio).clamp(0.0, 1.0), 0.55);
+                        g = lerp(sample_nikon_curve_578(curve, g), (g * ratio).clamp(0.0, 1.0), 0.55);
+                        b = lerp(sample_nikon_curve_578(curve, b), (b * ratio).clamp(0.0, 1.0), 0.55);
+                    } else {
+                        let v = sample_nikon_curve_578(curve, 0.0);
+                        r = v;
+                        g = v;
+                        b = v;
+                    }
+                }
+
+                // 3. 全局反差 / 高光 / 阴影 / 白色 / 黑色 / 亮度 / 饱和度
+                if p.contrast_norm.abs() > 0.01 {
+                    let c = p.contrast_norm.clamp(-1.0, 1.0);
+                    if c > 0.0 {
+                        r = s_curve(r, c * 0.45);
+                        g = s_curve(g, c * 0.45);
+                        b = s_curve(b, c * 0.45);
+                    } else {
+                        r = lerp(r, 0.5 + (r - 0.5) * (1.0 + c * 0.35), 1.0);
+                        g = lerp(g, 0.5 + (g - 0.5) * (1.0 + c * 0.35), 1.0);
+                        b = lerp(b, 0.5 + (b - 0.5) * (1.0 + c * 0.35), 1.0);
+                    }
+                }
+
+                let mut lum = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
+                let hi_mask = ((lum - 0.45) / 0.55).clamp(0.0, 1.0);
+                let sh_mask = ((0.55 - lum) / 0.55).clamp(0.0, 1.0);
+                let w_mask = ((lum - 0.72) / 0.28).clamp(0.0, 1.0);
+                let k_mask = ((0.25 - lum) / 0.25).clamp(0.0, 1.0);
+
+                let tone_delta = p.highlights_norm * 0.18 * hi_mask
+                    + p.shadows_norm * 0.18 * sh_mask
+                    + p.whites_norm * 0.12 * w_mask
+                    + p.blacks_norm * 0.12 * k_mask
+                    + p.brightness_norm * 0.08 * (1.0 - (lum - 0.5).abs());
+                r = (r + tone_delta).clamp(0.0, 1.0);
+                g = (g + tone_delta).clamp(0.0, 1.0);
+                b = (b + tone_delta).clamp(0.0, 1.0);
+
+                if p.saturation_norm.abs() > 0.01 {
+                    let sat_scale = (1.0 + p.saturation_norm.clamp(-1.0, 1.0) * 0.75).max(0.0);
+                    lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                    r = lerp(lum, r, sat_scale).clamp(0.0, 1.0);
+                    g = lerp(lum, g, sat_scale).clamp(0.0, 1.0);
+                    b = lerp(lum, b, sat_scale).clamp(0.0, 1.0);
+                }
+
+                // 4. 0x1F00 色彩混合器 (8 色相通道: 红/橙/黄/绿/青/蓝/紫/品红 的 色相/彩度/明度)
+                if let Some(cb) = p.color_blender {
+                    if cb.len() >= 24 {
+                        let (mut h, mut s, mut l) = rgb_to_hsl(r, g, b);
+                        if s > 0.02 {
+                            const CENTERS: [f32; 8] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 275.0, 315.0];
+                            let mut dh = 0.0f32;
+                            let mut dc = 0.0f32;
+                            let mut dl = 0.0f32;
+                            let mut w_sum = 0.0f32;
+                            for ch in 0..8 {
+                                let dist = angular_dist_deg(h, CENTERS[ch]);
+                                let w = (1.0 - dist / 48.0).max(0.0);
+                                if w > 0.0 {
+                                    let hue_v = (cb[ch * 3] as f32 - 128.0) / 100.0;
+                                    let chr_v = (cb[ch * 3 + 1] as f32 - 128.0) / 100.0;
+                                    let bri_v = (cb[ch * 3 + 2] as f32 - 128.0) / 100.0;
+                                    dh += w * hue_v * 32.0;
+                                    dc += w * chr_v;
+                                    dl += w * bri_v * 0.22;
+                                    w_sum += w;
+                                }
+                            }
+                            if w_sum > 0.0 {
+                                let sat_gate = (s * 2.5).min(1.0);
+                                h = (h + (dh / w_sum.max(1.0)) * sat_gate).rem_euclid(360.0);
+                                s = (s * (1.0 + (dc / w_sum.max(1.0)) * 0.85)).clamp(0.0, 1.0);
+                                l = (l + (dl / w_sum.max(1.0)) * sat_gate).clamp(0.0, 1.0);
+                            }
+                        }
+                        if p.hue_deg.abs() > 0.1 {
+                            h = (h + p.hue_deg).rem_euclid(360.0);
+                        }
+                        (r, g, b) = hsl_to_rgb(h, s, l);
+                    }
+                } else if p.hue_deg.abs() > 0.1 {
+                    let (h, s, l) = rgb_to_hsl(r, g, b);
+                    (r, g, b) = hsl_to_rgb((h + p.hue_deg).rem_euclid(360.0), s, l);
+                }
+
+                // 5. 0x2000 三向色彩分级 (高光/中间调/阴影 各自色相/彩度/亮度偏移)
+                if let Some(cg) = p.color_grading {
+                    if cg.len() >= 12 {
+                        let lum_now = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
+                        let blending = if cg.len() >= 17 {
+                            ((cg[16] as f32 - 128.0 + 50.0) / 100.0).clamp(0.25, 1.25)
+                        } else {
+                            0.75
+                        };
+                        let w_hi = ((lum_now - 0.35) / 0.65).clamp(0.0, 1.0);
+                        let w_sh = ((0.65 - lum_now) / 0.65).clamp(0.0, 1.0);
+                        let w_mid = (1.0 - (lum_now - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+                        let weights = [w_hi, w_mid, w_sh];
+
+                        for zone in 0..3 {
+                            let base_off = zone * 4;
+                            let hue_b = cg[base_off + 1];
+                            let chr_b = cg[base_off + 2];
+                            let bri_b = cg[base_off + 3];
+                            let w = weights[zone];
+                            if w <= 0.001 {
+                                continue;
+                            }
+                            if hue_b > 0 && chr_b > 128 {
+                                let hue_deg = (hue_b as f32 / 255.0) * 360.0;
+                                let (tr, tg, tb) = hsl_to_rgb(hue_deg, 0.85, 0.5);
+                                let strength = ((chr_b as f32 - 128.0) / 100.0).clamp(0.0, 1.0) * 0.42 * blending * w;
+                                r = lerp(r, (r * 0.65 + tr * 0.45).clamp(0.0, 1.0), strength);
+                                g = lerp(g, (g * 0.65 + tg * 0.45).clamp(0.0, 1.0), strength);
+                                b = lerp(b, (b * 0.65 + tb * 0.45).clamp(0.0, 1.0), strength);
+                            }
+                            let bri_delta = ((bri_b as f32 - 128.0) / 100.0) * 0.14 * w;
+                            r = (r + bri_delta).clamp(0.0, 1.0);
+                            g = (g + bri_delta).clamp(0.0, 1.0);
+                            b = (b + bri_delta).clamp(0.0, 1.0);
+                        }
+                    }
+                }
+
+                // 6. 黑白 Base (base_id == 4) 与单色色调 (toning)
+                if p.base_id == 4 {
+                    let y = (0.30 * r + 0.59 * g + 0.11 * b).clamp(0.0, 1.0);
+                    let (tr, tg, tb) = match p.toning {
+                        2 => (1.0, 0.94, 0.86), // Sepia
+                        3 => (0.86, 0.93, 1.0), // Cyanotype
+                        _ => (1.0, 1.0, 1.0),
+                    };
+                    let tone_mix = if p.toning >= 2 {
+                        (p.toning_sat as f32 / 28.0).clamp(0.15, 0.6)
+                    } else {
+                        0.0
+                    };
+                    r = lerp(y, (y * tr).clamp(0.0, 1.0), tone_mix);
+                    g = lerp(y, (y * tg).clamp(0.0, 1.0), tone_mix);
+                    b = lerp(y, (y * tb).clamp(0.0, 1.0), tone_mix);
+                }
+
+                out.push(r.clamp(0.0, 1.0));
+                out.push(g.clamp(0.0, 1.0));
+                out.push(b.clamp(0.0, 1.0));
+            }
+        }
+    }
+    out
+}
+
+fn sample_nikon_curve_578(curve: &[u8], x: f32) -> f32 {
+    if curve.len() < 578 {
+        return x.clamp(0.0, 1.0);
+    }
+    let lut = &curve[66..578];
+    let pos = x.clamp(0.0, 1.0) * 255.0;
+    let i0 = (pos.floor() as usize).min(254);
+    let i1 = i0 + 1;
+    let frac = pos - (i0 as f32);
+    let v0 = u16::from_be_bytes([lut[i0 * 2], lut[i0 * 2 + 1]]) as f32 / 32767.0;
+    let v1 = u16::from_be_bytes([lut[i1 * 2], lut[i1 * 2 + 1]]) as f32 / 32767.0;
+    lerp(v0, v1, frac).clamp(0.0, 1.0)
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a * (1.0 - t) + b * t
+}
+
+fn s_curve(x: f32, strength: f32) -> f32 {
+    let xc = x.clamp(0.0, 1.0);
+    let smooth = xc * xc * (3.0 - 2.0 * xc);
+    lerp(xc, smooth, strength).clamp(0.0, 1.0)
+}
+
+fn angular_dist_deg(a: f32, b: f32) -> f32 {
+    let d = (a - b).abs() % 360.0;
+    if d > 180.0 { 360.0 - d } else { d }
+}
+
+fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = 0.5 * (max + min);
+    let d = max - min;
+    if d < 1e-5 {
+        return (0.0, 0.0, l);
+    }
+    let s = if l > 0.5 { d / (2.0 - max - min).max(1e-5) } else { d / (max + min).max(1e-5) };
+    let mut h = if (max - r).abs() < 1e-5 {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if (max - g).abs() < 1e-5 {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h *= 60.0;
+    (h.rem_euclid(360.0), s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+fn hsl_to_rgb(h_deg: f32, s: f32, l: f32) -> (f32, f32, f32) {
+    if s < 1e-5 {
+        return (l, l, l);
+    }
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let h = h_deg.rem_euclid(360.0) / 60.0;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r1, g1, b1) = match h as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - 0.5 * c;
+    ((r1 + m).clamp(0.0, 1.0), (g1 + m).clamp(0.0, 1.0), (b1 + m).clamp(0.0, 1.0))
 }
 
 fn extract_ascii_name(bytes: &[u8]) -> String {
@@ -442,7 +800,29 @@ mod tests {
         assert_eq!(parsed.base_id, 3);
         assert!(parsed.is_flexible_color);
         assert_eq!(parsed.dataset.len(), 36);
+        assert_eq!(parsed.lut17_rgb.len(), 17 * 17 * 17 * 3);
         assert!(!parsed.warnings.is_empty());
+
+        // 模拟真实 0310 Flexible Color: 0x0800/0x0A00 为 [0xFF, 0x04] 占位，实际参数在 0x1900/0x1E00/0x1F00
+        let mut flex = Vec::new();
+        flex.extend_from_slice(b"NCP\x00");
+        push_tlv(&mut flex, 0x0100, b"0310");
+        push_tlv(&mut flex, 0x0200, &name);
+        push_tlv(&mut flex, 0x0300, &0x0020u16.to_be_bytes());
+        push_tlv(&mut flex, 0x0800, &[0xFF, 0x04]);
+        push_tlv(&mut flex, 0x0A00, &[0xFF, 0x04]);
+        push_tlv(&mut flex, 0x1900, &[168, 1]); // +40 -> ~5
+        push_tlv(&mut flex, 0x1E00, &[78, 1]);  // -50 -> ~-6
+        push_tlv(&mut flex, 0x1F00, &[158, 178, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 1, 1, 1, 0]);
+        flex.extend_from_slice(&0u32.to_be_bytes());
+        let flex_parsed = parse_np3(&flex).unwrap();
+        assert_eq!(flex_parsed.contrast, 5);
+        assert_eq!(flex_parsed.saturation, -6);
+        assert_eq!(flex_parsed.dataset[28] as i8, 5);
+        assert_eq!(flex_parsed.dataset[30] as i8, -6);
+        // 确认 3D LUT 中间灰度/红色点有显著色彩偏移（非恒等 LUT）
+        let red_mid_idx = (8 * 17 * 17 + 8 * 17 + 14) * 3;
+        assert!((flex_parsed.lut17_rgb[red_mid_idx] - (14.0 / 16.0)).abs() > 0.03);
 
         let slot = parse_slot_dataset(1, 201, &parsed.dataset).unwrap();
         assert!(!slot.is_empty);
@@ -514,6 +894,7 @@ mod tests {
                                 let res = parse_np3(&bytes)
                                     .unwrap_or_else(|e| panic!("解析失败 {}: {e}", path.display()));
                                 assert!(res.dataset.len() == 36 || res.dataset.len() == 614);
+                                assert_eq!(res.lut17_rgb.len(), 17 * 17 * 17 * 3);
                                 let sharp = res.dataset[24] as i8;
                                 assert!((-2..=2).contains(&sharp), "sharp={sharp} in {}", path.display());
                                 let clarity = res.dataset[26] as i8;

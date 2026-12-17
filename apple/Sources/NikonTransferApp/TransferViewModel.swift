@@ -46,6 +46,7 @@ final class TransferViewModel {
     var isLoadingPreview: Bool = false
     var isLightboxOpen: Bool = false
     var thumbnailCache: [UInt32: NSImage] = [:]
+    var failedThumbnailHandles: Set<UInt32> = []
 
     // 云创风格 / 3D LUT 实时调色状态
     var colorPresets: [ColorPresetItem] = ColorGradingEngine.builtinPresets
@@ -85,10 +86,12 @@ final class TransferViewModel {
     private let recipeDirStorageKey = "nikon_recipe_library_path"
     private static let adobeLutPath = "/Applications/Adobe Photoshop 2026/Presets/3DLUTs"
 
-    // 缩略图串行调度队列（遇到大图预览或文件下载时主动让出，保证主传输满速）
+    // 缩略图双阶段串行调度队列（阶段 1 用 0x100A 秒出图；阶段 2 空闲时后台锐化；遇大图或下载主动让出）
     private var thumbPendingOrder: [UInt32] = []
+    private var hdUpgradePendingOrder: [UInt32] = []
     private var thumbItemMap: [UInt32: CameraMediaItem] = [:]
     private var thumbInFlight: Set<UInt32> = []
+    private var hdUpgradedHandles: Set<UInt32> = []
     private var isThumbWorkerRunning = false
     private var priorityHoldCount = 0
     private var lutRenderGeneration = 0
@@ -279,8 +282,10 @@ final class TransferViewModel {
 
     func disconnect() {
         thumbPendingOrder.removeAll()
+        hdUpgradePendingOrder.removeAll()
         thumbItemMap.removeAll()
         thumbInFlight.removeAll()
+        hdUpgradedHandles.removeAll()
         isThumbWorkerRunning = false
         priorityHoldCount = 0
 
@@ -293,6 +298,7 @@ final class TransferViewModel {
         allMedia = []
         selectedHandles.removeAll()
         thumbnailCache.removeAll()
+        failedThumbnailHandles.removeAll()
         activeItem = nil
         activePreviewImage = nil
         activePreviewPixelSize = nil
@@ -329,8 +335,11 @@ final class TransferViewModel {
     func loadMedia(storageId: UInt32) async throws {
         guard let session else { return }
         thumbPendingOrder.removeAll()
+        hdUpgradePendingOrder.removeAll()
         thumbItemMap.removeAll()
+        hdUpgradedHandles.removeAll()
         thumbnailCache.removeAll()
+        failedThumbnailHandles.removeAll()
 
         statusMessage = "正在极速拉取存储卡目录索引..."
         let items = try await session.listMedia(storageId: storageId)
@@ -338,15 +347,26 @@ final class TransferViewModel {
         self.statusMessage = "已加载 \(items.count) 个媒体文件"
     }
 
-    /// 请求加载 Retina 高清网格缩略图（720px 长边，带 EXIF 方向自动旋转）
+    /// 请求加载网格缩略图（先 0x100A 秒出图，队列空闲后再后台升级 Retina 锐利版）
     func enqueueThumbnailIfNeeded(for item: CameraMediaItem) {
         guard session != nil else { return }
-        if thumbnailCache[item.handle] != nil || thumbInFlight.contains(item.handle) {
+        if failedThumbnailHandles.contains(item.handle) || thumbInFlight.contains(item.handle) {
             return
         }
+        let hasCached = thumbnailCache[item.handle] != nil
+        let needsHdUpgrade = (item.kind == .rawNef || item.kind == .jpeg) && !hdUpgradedHandles.contains(item.handle)
+        if hasCached && !needsHdUpgrade {
+            return
+        }
+
         thumbItemMap[item.handle] = item
-        thumbPendingOrder.removeAll { $0 == item.handle }
-        thumbPendingOrder.append(item.handle)
+        if !hasCached {
+            thumbPendingOrder.removeAll { $0 == item.handle }
+            thumbPendingOrder.append(item.handle)
+        } else if needsHdUpgrade {
+            hdUpgradePendingOrder.removeAll { $0 == item.handle }
+            hdUpgradePendingOrder.append(item.handle)
+        }
         startThumbnailWorkerIfNeeded()
     }
 
@@ -356,32 +376,67 @@ final class TransferViewModel {
 
         Task {
             defer { self.isThumbWorkerRunning = false }
-            while !self.thumbPendingOrder.isEmpty {
+            while !self.thumbPendingOrder.isEmpty || !self.hdUpgradePendingOrder.isEmpty {
                 guard let session = self.session else { break }
 
                 // 高优先级任务（大图检视或文件传输）进行期间主动让出单条 Wi-Fi 通道，不抢带宽
                 if self.priorityHoldCount > 0 || self.downloadState != nil {
-                    try? await Task.sleep(for: .milliseconds(100))
+                    try? await Task.sleep(for: .milliseconds(80))
                     continue
                 }
 
-                let handle = self.thumbPendingOrder.removeLast()
-                guard let item = self.thumbItemMap[handle], self.thumbnailCache[handle] == nil else {
-                    continue
-                }
-                self.thumbInFlight.insert(handle)
+                if !self.thumbPendingOrder.isEmpty {
+                    let handle = self.thumbPendingOrder.removeLast()
+                    guard let item = self.thumbItemMap[handle], self.thumbnailCache[handle] == nil else {
+                        continue
+                    }
+                    self.thumbInFlight.insert(handle)
 
-                let data = try? await session.getHdThumbnail(
-                    handle: item.handle,
-                    kind: item.kind,
-                    totalSizeBytes: item.sizeBytes
-                )
-                if let data,
-                   let (img, _) = await Self.decodeImage(data: data, maxPixelSize: 720)
-                {
-                    self.thumbnailCache[handle] = img
+                    let fastData = try? await session.getThumbnail(handle: item.handle)
+                    if let fastData,
+                       let (img, _) = await Self.decodeImage(data: fastData, maxPixelSize: 720)
+                    {
+                        self.thumbnailCache[handle] = img
+                        if item.kind == .rawNef || item.kind == .jpeg,
+                           !self.hdUpgradedHandles.contains(handle)
+                        {
+                            self.hdUpgradePendingOrder.removeAll { $0 == handle }
+                            self.hdUpgradePendingOrder.append(handle)
+                        }
+                    } else if let fallbackData = try? await session.getHdThumbnail(
+                        handle: item.handle,
+                        kind: item.kind,
+                        totalSizeBytes: item.sizeBytes
+                    ),
+                              let (img, _) = await Self.decodeImage(data: fallbackData, maxPixelSize: 720)
+                    {
+                        self.hdUpgradedHandles.insert(handle)
+                        self.thumbnailCache[handle] = img
+                    } else {
+                        self.failedThumbnailHandles.insert(handle)
+                    }
+                    self.thumbInFlight.remove(handle)
+                } else if !self.hdUpgradePendingOrder.isEmpty {
+                    let handle = self.hdUpgradePendingOrder.removeLast()
+                    guard let item = self.thumbItemMap[handle],
+                          !self.hdUpgradedHandles.contains(handle)
+                    else {
+                        continue
+                    }
+                    self.thumbInFlight.insert(handle)
+                    if let hdData = try? await session.getHdThumbnail(
+                        handle: item.handle,
+                        kind: item.kind,
+                        totalSizeBytes: item.sizeBytes
+                    ),
+                       let (img, pxSize) = await Self.decodeImage(data: hdData, maxPixelSize: 720),
+                       pxSize.width > 160 || pxSize.height > 160
+                    {
+                        self.thumbnailCache[handle] = img
+                    }
+                    self.hdUpgradedHandles.insert(handle)
+                    self.thumbInFlight.remove(handle)
                 }
-                self.thumbInFlight.remove(handle)
             }
         }
     }
@@ -674,13 +729,25 @@ final class TransferViewModel {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         do {
+            let raw = try Data(contentsOf: url)
+            if raw.starts(with: Data([0x4E, 0x43, 0x50, 0x00])) {
+                let parsed = try bridge.parseNp3Preset(bytes: raw)
+                let title = url.deletingPathExtension().lastPathComponent
+                if let preset = ColorGradingEngine.fromNp3Model(parsed, displayTitle: title.isEmpty ? parsed.name : title) {
+                    colorPresets.removeAll { $0.id == preset.id }
+                    colorPresets.append(preset)
+                    selectColorPreset(preset)
+                    statusMessage = "已将尼康配方「\(preset.name)」转为软件套色滤镜"
+                    return
+                }
+            }
             let preset = try ColorGradingEngine.parseCubeFile(at: url)
             colorPresets.removeAll { $0.id == preset.id }
             colorPresets.append(preset)
             selectColorPreset(preset)
         } catch {
-            errorMessage = "导入 .cube 失败: \(error.localizedDescription)"
-            statusMessage = "导入 .cube 失败: \(error.localizedDescription)"
+            errorMessage = "导入滤镜失败: \(error.localizedDescription)"
+            statusMessage = "导入滤镜失败: \(error.localizedDescription)"
         }
     }
 
@@ -743,10 +810,26 @@ final class TransferViewModel {
             let parsed = try bridge.parseNp3Preset(bytes: raw)
             loadedNp3 = parsed
             selectedLocalRecipeId = item.id
-            pcStatusMessage = "已加载「\(item.displayName)」→ 机身简称「\(parsed.name)」(v\(parsed.version))，点击右侧按钮可写入 C\(selectedPcSlotIndex)"
+            if let preset = ColorGradingEngine.fromNp3Model(parsed, displayTitle: item.displayName) {
+                colorPresets.removeAll { $0.id == preset.id }
+                colorPresets.append(preset)
+                selectColorPreset(preset)
+            }
+            pcStatusMessage = "已加载「\(item.displayName)」→ 已同步生成软件套色滤镜，可直接预览/导出或写入 C\(selectedPcSlotIndex)"
         } catch {
             pcStatusMessage = "读取「\(item.filename)」失败: \(error.localizedDescription)"
         }
+    }
+
+    func applyLoadedNp3ToPreview() {
+        guard let np3 = loadedNp3 else { return }
+        let title = localRecipes.first(where: { $0.id == selectedLocalRecipeId })?.displayName ?? np3.name
+        if let preset = ColorGradingEngine.fromNp3Model(np3, displayTitle: title) {
+            colorPresets.removeAll { $0.id == preset.id }
+            colorPresets.append(preset)
+            selectColorPreset(preset)
+        }
+        isPcSheetOpen = false
     }
 
     func chooseRecipeLibraryDirectory() {
@@ -809,7 +892,13 @@ final class TransferViewModel {
             }
             let parsed = try bridge.parseNp3Preset(bytes: raw)
             loadedNp3 = parsed
-            pcStatusMessage = "已解析 .NP3 配方「\(parsed.name)」(v\(parsed.version))，请选择目标槽位后写入相机"
+            let title = url.deletingPathExtension().lastPathComponent
+            if let preset = ColorGradingEngine.fromNp3Model(parsed, displayTitle: title.isEmpty ? parsed.name : title) {
+                colorPresets.removeAll { $0.id == preset.id }
+                colorPresets.append(preset)
+                selectColorPreset(preset)
+            }
+            pcStatusMessage = "已解析 .NP3「\(parsed.name)」(v\(parsed.version))并生成套色滤镜，可预览或写入 C\(selectedPcSlotIndex)"
         } catch {
             pcStatusMessage = "解析 .NP3 文件失败: \(error.localizedDescription)"
         }

@@ -51,12 +51,13 @@ data class ParsedNp3Preset(
     val hue: Int,
     val sharpening: Int,
     val clarity: Int,
+    val lut17Rgb: FloatArray,
     val warnings: List<String>,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ParsedNp3Preset) return false
-        return name == other.name && dataset.contentEquals(other.dataset)
+        return name == other.name && dataset.contentEquals(other.dataset) && lut17Rgb.contentEquals(other.lut17Rgb)
     }
 
     override fun hashCode(): Int = name.hashCode() * 31 + dataset.contentHashCode()

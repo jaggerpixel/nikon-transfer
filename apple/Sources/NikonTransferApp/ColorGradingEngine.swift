@@ -64,16 +64,15 @@ enum ColorGradingEngine {
             subtitle: "通透高光 · 清冷蓝绿 · 柔和肤色",
             dim: 17
         ) { r, g, b in
-            let lift: Float = 0.035
-            var rr = powf(r, 0.92) * 0.97 + lift
-            var gg = powf(g, 0.94) * 0.98 + lift * 1.05
-            var bb = powf(b, 0.90) * 1.02 + lift * 1.25
-            // 轻微降黄绿饱和并轻提阴影青调
+            let lift: Float = 0.055
+            var rr = powf(r, 0.88) * 0.92 + lift * 0.85
+            var gg = powf(g, 0.90) * 0.98 + lift * 1.15
+            var bb = powf(b, 0.85) * 1.05 + lift * 1.45
             let lum = 0.299 * rr + 0.587 * gg + 0.114 * bb
-            rr = mix(lum, rr, 0.90)
-            gg = mix(lum, gg, 0.92)
-            bb = mix(lum, bb, 0.96)
-            return (sCurve(rr, 0.08), sCurve(gg, 0.08), sCurve(bb, 0.05))
+            rr = mix(lum, rr, 0.78)
+            gg = mix(lum, gg, 0.84)
+            bb = mix(lum, bb, 0.94)
+            return (sCurve(rr, 0.06), sCurve(gg, 0.08), sCurve(bb, 0.04))
         },
         buildPreset(
             id: "builtin.kodak_warm",
@@ -81,14 +80,16 @@ enum ColorGradingEngine {
             subtitle: "琥珀高光 · 柔和暗部 · 黄金人像",
             dim: 17
         ) { r, g, b in
-            let cr = sCurve(r, 0.20)
-            let cg = sCurve(g, 0.18)
-            let cb = sCurve(b, 0.16)
-            let rr = min(1.0, cr * 1.05 + 0.025)
-            let gg = min(1.0, cg * 1.01 + 0.015)
-            let bb = max(0.0, cb * 0.90 + 0.03 * (1.0 - cb))
-            let lum = 0.299 * rr + 0.587 * gg + 0.114 * bb
-            return (mix(lum, rr, 1.08), mix(lum, gg, 1.05), mix(lum, bb, 0.95))
+            let cr = sCurve(r, 0.26)
+            let cg = sCurve(g, 0.22)
+            let cb = sCurve(b, 0.18)
+            let lum = 0.299 * cr + 0.587 * cg + 0.114 * cb
+            let sh = max(0.0, 1.0 - lum * 1.5)
+            let rr = min(1.0, cr * 1.10 + 0.04 - 0.015 * sh)
+            let gg = min(1.0, cg * 1.01 + 0.02)
+            let bb = max(0.0, cb * 0.78 + 0.04 * sh)
+            let nLum = 0.299 * rr + 0.587 * gg + 0.114 * bb
+            return (mix(nLum, rr, 1.16), mix(nLum, gg, 1.08), mix(nLum, bb, 0.88))
         },
         buildPreset(
             id: "builtin.classic_chrome",
@@ -96,18 +97,18 @@ enum ColorGradingEngine {
             subtitle: "电影叙事感 · 内敛饱和 · 青蓝阴影",
             dim: 17
         ) { r, g, b in
-            var rr = sCurve(r, 0.26)
-            var gg = sCurve(g, 0.24)
-            var bb = sCurve(b, 0.22)
+            var rr = sCurve(r, 0.36)
+            var gg = sCurve(g, 0.32)
+            var bb = sCurve(b, 0.26)
             let lum = 0.299 * rr + 0.587 * gg + 0.114 * bb
-            rr = mix(lum, rr, 0.80)
-            gg = mix(lum, gg, 0.84)
-            bb = mix(lum, bb, 0.88)
-            // 阴影偏微青，高光微暖
-            let shadowWeight = max(0.0, 1.0 - lum * 1.8)
-            let highWeight = max(0.0, (lum - 0.5) * 1.4)
-            rr += 0.02 * highWeight - 0.015 * shadowWeight
-            bb += 0.025 * shadowWeight - 0.02 * highWeight
+            rr = mix(lum, rr, 0.68)
+            gg = mix(lum, gg, 0.76)
+            bb = mix(lum, bb, 0.82)
+            let shadowWeight = max(0.0, 1.0 - lum * 1.6)
+            let highWeight = max(0.0, (lum - 0.45) * 1.6)
+            rr += 0.04 * highWeight - 0.04 * shadowWeight
+            gg += 0.02 * highWeight + 0.01 * shadowWeight
+            bb += 0.07 * shadowWeight - 0.04 * highWeight
             return (rr, gg, bb)
         },
         buildPreset(
@@ -117,12 +118,13 @@ enum ColorGradingEngine {
             dim: 17
         ) { r, g, b in
             let lum = 0.299 * r + 0.587 * g + 0.114 * b
-            let shadow = max(0.0, 1.0 - lum * 1.7)
-            let high = max(0.0, (lum - 0.35) * 1.35)
-            let rr = sCurve(r + 0.07 * high - 0.05 * shadow, 0.28)
-            let gg = sCurve(g + 0.02 * high + 0.01 * shadow, 0.26)
-            let bb = sCurve(b - 0.08 * high + 0.08 * shadow, 0.24)
-            return (rr, gg, bb)
+            let shadow = max(0.0, (0.58 - lum) / 0.58)
+            let high = max(0.0, (lum - 0.35) / 0.65)
+            let rr = sCurve(r * 0.96 + 0.16 * high - 0.12 * shadow, 0.32)
+            let gg = sCurve(g * 0.98 + 0.04 * high + 0.04 * shadow, 0.28)
+            let bb = sCurve(b * 0.96 - 0.17 * high + 0.18 * shadow, 0.30)
+            let nLum = 0.299 * rr + 0.587 * gg + 0.114 * bb
+            return (mix(nLum, rr, 1.15), mix(nLum, gg, 1.05), mix(nLum, bb, 1.15))
         },
         buildPreset(
             id: "builtin.rich_mono",
@@ -142,11 +144,11 @@ enum ColorGradingEngine {
             dim: 17
         ) { r, g, b in
             let lum = 0.299 * r + 0.587 * g + 0.114 * b
-            let sh = max(0.0, 1.0 - lum * 1.6)
-            let hi = max(0.0, (lum - 0.55) * 2.0)
-            let rr = sCurve(r * 0.94 + 0.11 * hi - 0.03 * sh, 0.22)
-            let gg = sCurve(g * 0.98 + 0.02 * hi + 0.03 * sh, 0.20)
-            let bb = sCurve(b * 1.03 - 0.03 * hi + 0.07 * sh, 0.18)
+            let sh = max(0.0, (0.55 - lum) / 0.55)
+            let hi = max(0.0, (lum - 0.50) / 0.50)
+            let rr = sCurve(r * 0.88 + 0.20 * hi - 0.09 * sh, 0.28)
+            let gg = sCurve(g * 0.99 + 0.02 * hi + 0.06 * sh, 0.24)
+            let bb = sCurve(b * 1.06 - 0.08 * hi + 0.14 * sh, 0.22)
             return (rr, gg, bb)
         },
         buildPreset(
@@ -155,15 +157,15 @@ enum ColorGradingEngine {
             subtitle: "奶油肤色 · 温和粉调 · 柔和太阳感",
             dim: 17
         ) { r, g, b in
-            let lift: Float = 0.022
-            var rr = powf(r, 0.95) * 1.02 + lift
-            var gg = powf(g, 0.97) * 0.99 + lift
-            var bb = powf(b, 0.98) * 0.95 + lift * 1.1
+            let lift: Float = 0.038
+            var rr = powf(r, 0.90) * 1.06 + lift
+            var gg = powf(g, 0.94) * 0.98 + lift * 0.95
+            var bb = powf(b, 0.96) * 0.88 + lift * 1.15
             let lum = 0.299 * rr + 0.587 * gg + 0.114 * bb
-            rr = mix(lum, rr, 0.94)
-            gg = mix(lum, gg, 0.93)
-            bb = mix(lum, bb, 0.90)
-            return (sCurve(rr, 0.12), sCurve(gg, 0.12), sCurve(bb, 0.10))
+            rr = mix(lum, rr, 0.92)
+            gg = mix(lum, gg, 0.88)
+            bb = mix(lum, bb, 0.84)
+            return (sCurve(rr, 0.16), sCurve(gg, 0.16), sCurve(bb, 0.12))
         },
         buildPreset(
             id: "builtin.pro400h",
@@ -171,15 +173,15 @@ enum ColorGradingEngine {
             subtitle: "日系清透 · 青绿草木 · 通透灰阶",
             dim: 17
         ) { r, g, b in
-            let lift: Float = 0.028
-            var rr = r * 0.95 + lift * 0.9
-            var gg = g * 1.01 + lift * 1.15
-            var bb = b * 1.00 + lift * 1.1
+            let lift: Float = 0.045
+            var rr = r * 0.89 + lift * 0.8
+            var gg = powf(g, 0.94) * 1.04 + lift * 1.25
+            var bb = powf(b, 0.93) * 1.02 + lift * 1.2
             let lum = 0.299 * rr + 0.587 * gg + 0.114 * bb
-            rr = mix(lum, rr, 0.88)
+            rr = mix(lum, rr, 0.82)
             gg = mix(lum, gg, 0.94)
-            bb = mix(lum, bb, 0.93)
-            return (sCurve(rr, 0.10), sCurve(gg, 0.10), sCurve(bb, 0.08))
+            bb = mix(lum, bb, 0.92)
+            return (sCurve(rr, 0.12), sCurve(gg, 0.12), sCurve(bb, 0.08))
         },
         buildPreset(
             id: "builtin.hk_wong",
@@ -188,14 +190,41 @@ enum ColorGradingEngine {
             dim: 17
         ) { r, g, b in
             let lum = 0.299 * r + 0.587 * g + 0.114 * b
-            let sh = max(0.0, 1.0 - lum * 1.5)
-            let rr = sCurve(r * 0.96 + 0.02 - 0.02 * sh, 0.20)
-            let gg = sCurve(g * 1.03 + 0.025 + 0.03 * sh, 0.22)
-            let bb = sCurve(b * 0.88 + 0.01 * sh, 0.18)
+            let sh = max(0.0, (0.60 - lum) / 0.60)
+            let rr = sCurve(r * 0.92 + 0.02 - 0.05 * sh, 0.28)
+            let gg = sCurve(g * 1.07 + 0.045 + 0.08 * sh, 0.30)
+            let bb = sCurve(b * 0.78 + 0.02 * sh, 0.22)
             let nLum = 0.299 * rr + 0.587 * gg + 0.114 * bb
-            return (mix(nLum, rr, 0.90), mix(nLum, gg, 0.94), mix(nLum, bb, 0.84))
+            return (mix(nLum, rr, 0.88), mix(nLum, gg, 0.96), mix(nLum, bb, 0.78))
         },
     ]
+
+    /// 将从 `.NP3`/`.NCP` 转换出的 17³ RGB 浮点数组包装为 CoreImage 3D LUT 滤镜预设
+    static func fromNp3Model(_ parsed: ParsedNp3Model, displayTitle: String? = nil) -> ColorPresetItem? {
+        let dim = 17
+        let expected = dim * dim * dim * 3
+        guard parsed.lut17Rgb.count == expected else { return nil }
+        var rgba: [Float] = []
+        rgba.reserveCapacity(dim * dim * dim * 4)
+        var i = 0
+        while i < expected {
+            rgba.append(parsed.lut17Rgb[i])
+            rgba.append(parsed.lut17Rgb[i + 1])
+            rgba.append(parsed.lut17Rgb[i + 2])
+            rgba.append(1.0)
+            i += 3
+        }
+        let data = rgba.withUnsafeBytes { Data($0) }
+        let title = displayTitle ?? parsed.name
+        return ColorPresetItem(
+            id: "np3.\(title).\(abs(parsed.dataset.hashValue))",
+            name: title,
+            subtitle: "尼康云创 .NP3 配方 (v\(parsed.version))",
+            cubeDimension: dim,
+            cubeData: data,
+            isBuiltin: false
+        )
+    }
 
     /// 解析外部 `.cube` 3D LUT 文件（自动支持常见 17/32/33/64/65 维度，若大于 64 自动重采样至 64 适配 CoreImage）
     static func parseCubeFile(at url: URL) throws -> ColorPresetItem {
@@ -394,16 +423,14 @@ enum ColorGradingEngine {
             return graded
         }
 
-        // 将套色图按强度 alpha 线性混合回原图
-        guard let alphaFilter = CIFilter(name: "CIColorMatrix") else {
+        // 将套色图按强度 alpha 线性混合回原图（使用 CIDissolveTransition 避免非预乘 alpha 叠亮）
+        guard let dissolve = CIFilter(name: "CIDissolveTransition") else {
             return graded
         }
-        alphaFilter.setValue(graded, forKey: kCIInputImageKey)
-        alphaFilter.setValue(CIVector(x: 0, y: 0, z: 0, w: CGFloat(alpha)), forKey: "inputAVector")
-        guard let translucent = alphaFilter.outputImage else {
-            return graded
-        }
-        return translucent.composited(over: input)
+        dissolve.setValue(input, forKey: kCIInputImageKey)
+        dissolve.setValue(graded, forKey: kCIInputTargetImageKey)
+        dissolve.setValue(NSNumber(value: alpha), forKey: kCIInputTimeKey)
+        return dissolve.outputImage ?? graded
     }
 
     private static func buildPreset(

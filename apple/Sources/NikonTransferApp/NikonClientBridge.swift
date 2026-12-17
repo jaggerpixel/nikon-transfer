@@ -106,6 +106,7 @@ final class UniFfiNikonBridge: NikonClientBridge {
             hue: p.hue,
             sharpening: p.sharpening,
             clarity: p.clarity,
+            lut17Rgb: p.lut17Rgb,
             warnings: p.warnings
         )
     }

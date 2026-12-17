@@ -56,6 +56,9 @@ pub struct NikonSession {
     session_open: bool,
     media_mode_ready: bool,
     device_info: Option<CameraInfo>,
+    supports_fast_catalog: Option<bool>,
+    supports_partial_64: Option<bool>,
+    supports_large_size: Option<bool>,
 }
 
 impl NikonSession {
@@ -76,6 +79,9 @@ impl NikonSession {
             session_open: false,
             media_mode_ready: false,
             device_info: None,
+            supports_fast_catalog: None,
+            supports_partial_64: None,
+            supports_large_size: None,
         };
         session.open_session()?;
         // 初始化尼康扩展能力并尽量切换到传图模式（部分机型不支持 0x9439/0x9435 时容错跳过）
@@ -228,25 +234,44 @@ impl NikonSession {
         Ok(out)
     }
 
-    /// 列举指定存储卷中的全部照片/视频（优先使用尼康 `0x9434` 极速目录，否则回退 `0x1007` + `0x1008`）
+    /// 列举指定存储卷中的全部照片/视频（优先使用尼康 `0x9434` 极速目录，否则回退 `0x1007` + 懒加载 `0x1008`）
     pub fn list_media(&mut self, storage_id: u32) -> Result<Vec<MediaItem>> {
         self.ensure_media_mode();
 
         // 1. 优先尝试尼康 0x9434 极速索引（每张照片仅 16B，上千张也可 1 次请求完成）
-        if let Ok(tx) = self.transport.transact_with_retry(
-            opcode::NIKON_GET_MEDIA_CATALOG,
-            &[storage_id, 0, 0],
-            None,
-            2,
-        ) {
-            if tx.response_code == ptp_code::OK {
-                if let Ok(items) = parse_0x9434_catalog(storage_id, &tx.data) {
-                    return Ok(items);
+        if self.supports_fast_catalog != Some(false) {
+            if let Ok(mut tx) = self.transport.transact_with_retry(
+                opcode::NIKON_GET_MEDIA_CATALOG,
+                &[storage_id, 0, 0],
+                None,
+                2,
+            ) {
+                if tx.response_code == ptp_code::ACCESS_DENIED && self.ensure_media_mode() {
+                    if let Ok(retry_tx) = self.transport.transact_with_retry(
+                        opcode::NIKON_GET_MEDIA_CATALOG,
+                        &[storage_id, 0, 0],
+                        None,
+                        2,
+                    ) {
+                        tx = retry_tx;
+                    }
+                }
+                if tx.response_code == ptp_code::OK {
+                    if let Ok(items) = parse_0x9434_catalog(storage_id, &tx.data) {
+                        self.supports_fast_catalog = Some(true);
+                        return Ok(items);
+                    }
+                } else if matches!(
+                    tx.response_code,
+                    ptp_code::OPERATION_NOT_SUPPORTED | ptp_code::PARAMETER_NOT_SUPPORTED
+                ) {
+                    self.supports_fast_catalog = Some(false);
                 }
             }
         }
 
-        // 2. 回退标准 PTP GetObjectHandles (`0x1007`) + GetObjectInfo (`0x1008`)
+        // 2. 回退标准 PTP GetObjectHandles (`0x1007`)：
+        //    避免上千张照片时同步阻塞在逐张 `0x1008` 上，仅预先补全最新 24 项元信息，其余按需懒加载！
         let mut handles_tx = self.transport.transact_with_retry(
             opcode::GET_OBJECT_HANDLES,
             &[storage_id, 0, 0],
@@ -269,12 +294,19 @@ impl NikonSession {
             });
         }
 
-        let (handles, _) = read_ptp_u32_array(&handles_tx.data, 0)?;
+        let (mut handles, _) = read_ptp_u32_array(&handles_tx.data, 0)?;
+        handles.sort_unstable_by(|a, b| b.cmp(a));
+
+        let eager_info_limit = 24usize;
         let mut items = Vec::with_capacity(handles.len());
-        for handle in handles {
-            if let Ok(item) = self.get_object_info(storage_id, handle) {
-                items.push(item);
+        for (idx, handle) in handles.into_iter().enumerate() {
+            if idx < eager_info_limit {
+                if let Ok(item) = self.get_object_info(storage_id, handle) {
+                    items.push(item);
+                    continue;
+                }
             }
+            items.push(placeholder_media_item(storage_id, handle));
         }
         Ok(items)
     }
@@ -302,25 +334,39 @@ impl NikonSession {
 
     /// 获取文件精确字节大小（优先 `0x9421` 64位大小以支持 >4GB 视频，回退 `0x1008`）
     pub fn get_object_size(&mut self, handle: u32) -> Result<u64> {
-        if let Ok(tx) = self.transport.transact_with_retry(
-            opcode::NIKON_GET_LARGE_OBJECT_SIZE,
-            &[handle],
-            None,
-            2,
-        ) {
-            if tx.response_code == ptp_code::OK && tx.data.len() >= 8 {
-                return read_u64_le(&tx.data, 0);
+        if self.supports_large_size != Some(false) {
+            if let Ok(tx) = self.transport.transact_with_retry(
+                opcode::NIKON_GET_LARGE_OBJECT_SIZE,
+                &[handle],
+                None,
+                2,
+            ) {
+                if tx.response_code == ptp_code::OK && tx.data.len() >= 8 {
+                    self.supports_large_size = Some(true);
+                    return read_u64_le(&tx.data, 0);
+                }
+                if matches!(
+                    tx.response_code,
+                    ptp_code::OPERATION_NOT_SUPPORTED | ptp_code::PARAMETER_NOT_SUPPORTED
+                ) {
+                    self.supports_large_size = Some(false);
+                }
             }
         }
         let info = self.get_object_info(0, handle)?;
         Ok(info.size_bytes)
     }
 
-    /// 获取小尺寸缩略图 (`0x100A GetThumb`)，用于相册网格列表快速渲染
+    /// 获取小尺寸缩略图 (`0x100A GetThumb`)，用于相册网格列表极速首屏渲染
     pub fn get_thumbnail(&mut self, handle: u32) -> Result<Vec<u8>> {
-        let tx = self
+        let mut tx = self
             .transport
             .transact_with_retry(opcode::GET_THUMB, &[handle], None, 3)?;
+        if tx.response_code == ptp_code::ACCESS_DENIED && self.ensure_media_mode() {
+            tx = self
+                .transport
+                .transact_with_retry(opcode::GET_THUMB, &[handle], None, 2)?;
+        }
         if tx.response_code != ptp_code::OK {
             return Err(NikonError::PtpResponse {
                 opcode: opcode::GET_THUMB,
@@ -331,34 +377,31 @@ impl NikonSession {
         Ok(tx.data)
     }
 
-    /// 获取适合高分屏/Retina 网格清晰展示的缩略图（比 0x100A 的 160x120 清晰得多）：
-    /// - `RawNef`：提取 NEF 内嵌 ~1620x1080 中清预览 JPEG
-    /// - `Jpeg`：优先从 APP2 `MPF\0` 提取内嵌 1620x1080 屏幕预览；无 MPF 且体积 <= 10MB 时直接分片读完
-    /// - `Video`/`Other`：回退 `0x100A`
+    /// 获取适合高分屏/Retina 网格清晰展示的缩略图（严禁为缩略图下载整张原图）：
+    /// - `RawNef`：提取 NEF 内嵌 ~1620x1080 中清预览 JPEG（若无中清图则回退 `0x100A`）
+    /// - `Jpeg`：优先从 APP2 `MPF\0` 提取 <= 2MB 的屏幕预览；无 MPF 时立即回退 `0x100A`，绝不拖慢网格加载
+    /// - `Heif`/`Video`/`Other`：直接走 `0x100A`
     pub fn get_hd_thumbnail(
         &mut self,
         handle: u32,
         kind: MediaKind,
         total_size: Option<u64>,
     ) -> Result<Vec<u8>> {
+        const MAX_GRID_MPF_BYTES: u64 = 2 * 1024 * 1024;
         match kind {
             MediaKind::RawNef => self.extract_nef_jpeg(handle, total_size, true),
             MediaKind::Jpeg => {
-                let header = self.read_partial(handle, 0, 65_536)?;
-                if let Some(span) = find_jpeg_mpf_preview(&header, total_size) {
-                    if let Ok(bytes) = self.fetch_jpeg_span_with_prefix(handle, span, &header) {
-                        return Ok(bytes);
+                if let Ok(header) = self.read_partial(handle, 0, 65_536) {
+                    if header.len() < 65_536 && header.starts_with(&[0xFF, 0xD8]) {
+                        return Ok(header);
                     }
-                }
-                let size = total_size
-                    .filter(|&s| s > 0)
-                    .or_else(|| self.get_object_size(handle).ok())
-                    .unwrap_or(0);
-                if size > 0 && size <= 10 * 1024 * 1024 {
-                    return self.read_remaining_object(handle, header, size);
-                }
-                if header.len() < 65_536 && header.starts_with(&[0xFF, 0xD8]) {
-                    return Ok(header);
+                    if let Some(span) = find_jpeg_mpf_preview(&header, total_size) {
+                        if span.length <= MAX_GRID_MPF_BYTES {
+                            if let Ok(bytes) = self.fetch_jpeg_span_with_prefix(handle, span, &header) {
+                                return Ok(bytes);
+                            }
+                        }
+                    }
                 }
                 self.get_thumbnail(handle)
             }
@@ -498,29 +541,36 @@ impl NikonSession {
         Ok(buf)
     }
 
-    /// 分片读取文件区间（优先 `0x9431` 64位偏移，不支持时自动回退 `0x101B` 32位偏移）
+    /// 分片读取文件区间（优先 `0x9431` 64位偏移，不支持时自动缓存并直走 `0x101B` 32位偏移）
     pub fn read_partial(&mut self, handle: u32, offset: u64, max_bytes: usize) -> Result<Vec<u8>> {
         let len_u32 = u32::try_from(max_bytes)
             .map_err(|_| NikonError::InvalidArgument("分片长度超过 u32 上限".into()))?;
-        let off_lo = (offset & 0xFFFF_FFFF) as u32;
-        let off_hi = ((offset >> 32) & 0xFFFF_FFFF) as u32;
 
-        // 1. 尝试尼康 0x9431 ([handle, off_lo, off_hi, max_len, 0])
-        let tx_9431 = self.transport.transact_with_retry(
-            opcode::NIKON_GET_PARTIAL_OBJECT_64,
-            &[handle, off_lo, off_hi, len_u32, 0],
-            None,
-            2,
-        )?;
-        match tx_9431.response_code {
-            ptp_code::OK => return Ok(tx_9431.data),
-            ptp_code::OPERATION_NOT_SUPPORTED | ptp_code::PARAMETER_NOT_SUPPORTED => {}
-            other => {
-                return Err(NikonError::PtpResponse {
-                    opcode: opcode::NIKON_GET_PARTIAL_OBJECT_64,
-                    code: other,
-                    detail: format!("offset={offset}, len={max_bytes}"),
-                });
+        // 1. 若相机未确认不支持 0x9431，则优先使用尼康 64 位分片读取
+        if self.supports_partial_64 != Some(false) {
+            let off_lo = (offset & 0xFFFF_FFFF) as u32;
+            let off_hi = ((offset >> 32) & 0xFFFF_FFFF) as u32;
+            let tx_9431 = self.transport.transact_with_retry(
+                opcode::NIKON_GET_PARTIAL_OBJECT_64,
+                &[handle, off_lo, off_hi, len_u32, 0],
+                None,
+                2,
+            )?;
+            match tx_9431.response_code {
+                ptp_code::OK => {
+                    self.supports_partial_64 = Some(true);
+                    return Ok(tx_9431.data);
+                }
+                ptp_code::OPERATION_NOT_SUPPORTED | ptp_code::PARAMETER_NOT_SUPPORTED => {
+                    self.supports_partial_64 = Some(false);
+                }
+                other => {
+                    return Err(NikonError::PtpResponse {
+                        opcode: opcode::NIKON_GET_PARTIAL_OBJECT_64,
+                        code: other,
+                        detail: format!("offset={offset}, len={max_bytes}"),
+                    });
+                }
             }
         }
 
@@ -1012,9 +1062,9 @@ pub fn parse_0x9434_catalog(storage_id: u32, data: &[u8]) -> Result<Vec<MediaIte
     let expected_len = 8usize
         .checked_add(count.saturating_mul(16))
         .ok_or_else(|| NikonError::Protocol("0x9434 条目数溢出".into()))?;
-    if data.len() != expected_len {
+    if data.len() < expected_len {
         return Err(NikonError::Protocol(format!(
-            "0x9434 目录长度异常: got={}, expected={expected_len}",
+            "0x9434 目录长度异常: got={}, expected>={expected_len}",
             data.len()
         )));
     }
@@ -1023,7 +1073,6 @@ pub fn parse_0x9434_catalog(storage_id: u32, data: &[u8]) -> Result<Vec<MediaIte
     for idx in 0..count {
         let base = 8 + idx * 16;
         let handle = read_u32_le(data, base)?;
-        let kind = MediaKind::from_nikon_handle(handle);
         let sec = data[base + 9];
         let min = data[base + 10];
         let hour = data[base + 11];
@@ -1041,26 +1090,35 @@ pub fn parse_0x9434_catalog(storage_id: u32, data: &[u8]) -> Result<Vec<MediaIte
                 (None, None)
             };
 
-        let ext = match kind {
-            MediaKind::RawNef => "NEF",
-            MediaKind::Jpeg => "JPG",
-            MediaKind::Video => "MOV",
-            MediaKind::Heif => "HIF",
-            MediaKind::Other => "BIN",
-        };
-        let filename = format!("DSC_{:04X}.{ext}", handle & 0xFFFF);
-
+        let item = placeholder_media_item(storage_id, handle);
         items.push(MediaItem {
-            handle,
-            storage_id,
-            kind,
-            filename,
-            size_bytes: 0,
             captured_at_unix,
             captured_at_text,
+            ..item
         });
     }
     Ok(items)
+}
+
+fn placeholder_media_item(storage_id: u32, handle: u32) -> MediaItem {
+    let kind = MediaKind::from_nikon_handle(handle);
+    let ext = match kind {
+        MediaKind::RawNef => "NEF",
+        MediaKind::Jpeg => "JPG",
+        MediaKind::Video => "MOV",
+        MediaKind::Heif => "HIF",
+        MediaKind::Other => "BIN",
+    };
+    let filename = format!("DSC_{:04X}.{ext}", handle & 0xFFFF);
+    MediaItem {
+        handle,
+        storage_id,
+        kind,
+        filename,
+        size_bytes: 0,
+        captured_at_unix: None,
+        captured_at_text: None,
+    }
 }
 
 /// 解析标准 PTP ObjectInfo (`0x1008`) 数据包
@@ -1185,5 +1243,26 @@ mod tests {
             Some("2026-12-09 16:30:05")
         );
         assert_eq!(items[1].kind, MediaKind::Jpeg);
+    }
+
+    #[test]
+    fn parses_0x9434_catalog_with_trailing_padding() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&100u32.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        let mut e0 = [0u8; 16];
+        e0[0..4].copy_from_slice(&0x2100_0007u32.to_le_bytes());
+        e0[9] = 1;
+        e0[10] = 2;
+        e0[11] = 3;
+        e0[12] = 17;
+        e0[13] = 12;
+        e0[14..16].copy_from_slice(&2026u16.to_le_bytes());
+        buf.extend_from_slice(&e0);
+        buf.extend_from_slice(&[0u8; 8]);
+
+        let items = parse_0x9434_catalog(0x0001_0001, &buf).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, MediaKind::Jpeg);
     }
 }

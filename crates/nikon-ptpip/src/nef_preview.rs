@@ -270,12 +270,19 @@ where
     //    - 若 prefer_hd_medium：优先 >= 40KB 中较小者（约 1620x1080），否则最大者；
     //    - 若 !prefer_hd_medium（大图检视）：按 length 降序排列，拉取真正 JPEG 并用 SOF 像素检查确认高清！
     if prefer_hd_medium {
+        const MAX_GRID_NEF_PREVIEW_BYTES: u64 = 2 * 1024 * 1024 + 512 * 1024;
         if let Some(span) = candidate_spans
             .iter()
             .copied()
-            .filter(|s| s.length >= HD_PREVIEW_MIN_BYTES)
+            .filter(|s| s.length >= HD_PREVIEW_MIN_BYTES && s.length <= MAX_GRID_NEF_PREVIEW_BYTES)
             .min_by_key(|s| s.length)
-            .or_else(|| candidate_spans.iter().copied().max_by_key(|s| s.length))
+            .or_else(|| {
+                candidate_spans
+                    .iter()
+                    .copied()
+                    .filter(|s| s.length <= MAX_GRID_NEF_PREVIEW_BYTES)
+                    .max_by_key(|s| s.length)
+            })
         {
             if let Ok(bytes) = download_span(&initial, span, &mut read_range) {
                 return Ok(bytes);

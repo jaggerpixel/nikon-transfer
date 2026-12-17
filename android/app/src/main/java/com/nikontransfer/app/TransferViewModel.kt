@@ -16,13 +16,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -133,6 +132,7 @@ data class TransferUiState(
     val selectedHandles: Set<Long> = emptySet(),
     val exportedHandles: Set<Long> = emptySet(),
     val thumbnails: Map<Long, Bitmap> = emptyMap(),
+    val failedThumbnails: Set<Long> = emptySet(),
     val activePreviewItem: CameraMediaItem? = null,
     val previewBitmap: Bitmap? = null,
     val isLoadingPreview: Boolean = false,
@@ -203,7 +203,13 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     private val prefs = application.getSharedPreferences("nikon_transfer_prefs", Context.MODE_PRIVATE)
     private val bridge: NikonBridge = DefaultNikonBridge
     private var session: NikonSessionHandle? = null
-    private val thumbGate = Semaphore(1)
+    private val thumbLock = Any()
+    private val thumbPendingOrder = ArrayDeque<Long>()
+    private val hdUpgradePendingOrder = ArrayDeque<Long>()
+    private val thumbItemMap = HashMap<Long, CameraMediaItem>()
+    private val hdUpgradedHandles = HashSet<Long>()
+    private var thumbWorkerJob: Job? = null
+    private var previewJob: Job? = null
     private var lutRenderJob: Job? = null
 
     private val _uiState = MutableStateFlow(TransferUiState())
@@ -254,19 +260,44 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                 val bytes = getApplication<Application>().assets.open(item.assetPath).use { it.readBytes() }
                 val parsed = bridge.parseNp3Preset(bytes)
                 val targetSlot = _uiState.value.selectedPcSlotIndex
-                _uiState.update {
-                    it.copy(
+                val preset = ColorGradingEngine.fromNp3Preset(parsed, item.displayName)
+                _uiState.update { state ->
+                    val nextList = state.colorPresets.filterNot { it.id == preset.id } + preset
+                    state.copy(
                         loadedNp3 = parsed,
                         selectedBundledRecipeId = item.id,
-                        pcStatusMessage = "已加载「${item.displayName}」→ 机身名「${parsed.name}」(v${parsed.version})，可写入 C$targetSlot",
+                        colorPresets = nextList,
+                        selectedColorPreset = preset,
+                        isShowingOriginal = false,
+                        pcStatusMessage = "已加载「${item.displayName}」→ 已同步生成软件套色滤镜，可直接预览/导出或写入 C$targetSlot",
                     )
                 }
+                refreshGradedPreview()
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(pcStatusMessage = "解析「${item.displayName}」失败: ${err.message}")
                 }
             }
         }
+    }
+
+    fun applyLoadedNp3ToPreview() {
+        val np3 = _uiState.value.loadedNp3 ?: return
+        val displayTitle = _uiState.value.bundledRecipes
+            .firstOrNull { it.id == _uiState.value.selectedBundledRecipeId }
+            ?.displayName ?: np3.name
+        val preset = ColorGradingEngine.fromNp3Preset(np3, displayTitle)
+        _uiState.update { state ->
+            val nextList = state.colorPresets.filterNot { it.id == preset.id } + preset
+            state.copy(
+                colorPresets = nextList,
+                selectedColorPreset = preset,
+                isShowingOriginal = false,
+                isPcDialogOpen = false,
+                statusMessage = "已应用云创配方「$displayTitle」套色预览 (${(state.lutIntensity * 100).toInt()}%)",
+            )
+        }
+        refreshGradedPreview()
     }
 
     fun stepPreviewPhoto(delta: Int) {
@@ -305,6 +336,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
 
     fun selectStorage(storageId: Long) {
         val active = session ?: return
+        resetThumbnailQueues()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val media = active.listMedia(storageId).sortedByDescending { it.handle }
@@ -313,6 +345,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                         selectedStorageId = storageId,
                         allMedia = media,
                         thumbnails = emptyMap(),
+                        failedThumbnails = emptySet(),
                         statusMessage = "已切换存储卡，共读取 ${media.size} 个文件",
                     )
                 }
@@ -344,8 +377,15 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun connect(host: String, port: Int = 15740, pairFirst: Boolean = false) {
+        resetThumbnailQueues()
         _uiState.update {
-            it.copy(isConnecting = true, errorMessage = null, statusMessage = "正在连接 $host:$port...")
+            it.copy(
+                isConnecting = true,
+                errorMessage = null,
+                thumbnails = emptyMap(),
+                failedThumbnails = emptySet(),
+                statusMessage = "正在连接 $host:$port...",
+            )
         }
         viewModelScope.launch(Dispatchers.IO) {
             discovery.bindActiveWifiNetwork()
@@ -391,27 +431,123 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun loadThumbnail(item: CameraMediaItem) {
-        if (item.handle in _uiState.value.thumbnails) return
-        val active = session ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            thumbGate.withPermit {
-                val snap = _uiState.value
-                if (item.handle in snap.thumbnails || snap.downloadProgress != null || snap.isLoadingPreview) {
-                    return@withPermit
+        if (session == null) return
+        val snap = _uiState.value
+        val alreadyHasThumb = item.handle in snap.thumbnails
+        val alreadyFailed = item.handle in snap.failedThumbnails
+        if (alreadyFailed) return
+
+        synchronized(thumbLock) {
+            if (alreadyHasThumb && (item.handle in hdUpgradedHandles || (item.kind != CameraMediaKind.RAW_NEF && item.kind != CameraMediaKind.JPEG))) {
+                return
+            }
+            thumbItemMap[item.handle] = item
+            if (!alreadyHasThumb) {
+                thumbPendingOrder.remove(item.handle)
+                thumbPendingOrder.addLast(item.handle)
+            } else if (item.handle !in hdUpgradedHandles) {
+                hdUpgradePendingOrder.remove(item.handle)
+                hdUpgradePendingOrder.addLast(item.handle)
+            }
+            if (thumbWorkerJob?.isActive != true) {
+                thumbWorkerJob = startThumbnailWorker()
+            }
+        }
+    }
+
+    private fun startThumbnailWorker(): Job = viewModelScope.launch(Dispatchers.IO) {
+        while (true) {
+            val active = session ?: break
+            val snap = _uiState.value
+            if (snap.isLoadingPreview || snap.downloadProgress != null) {
+                delay(80)
+                continue
+            }
+
+            var isFastStage = true
+            val nextItem: CameraMediaItem? = synchronized(thumbLock) {
+                val fastHandle = thumbPendingOrder.removeLastOrNull()
+                if (fastHandle != null) {
+                    thumbItemMap[fastHandle]
+                } else {
+                    isFastStage = false
+                    val hdHandle = hdUpgradePendingOrder.removeLastOrNull()
+                    if (hdHandle != null) thumbItemMap[hdHandle] else null
                 }
-                runCatching {
-                    val bytes = active.getHdThumbnail(item.handle, item.kind, item.sizeBytes)
-                    val bmp = decodeSampledBitmapWithExif(bytes, maxDim = 640) ?: return@runCatching
+            }
+
+            if (nextItem == null) {
+                val hasMore = synchronized(thumbLock) {
+                    thumbPendingOrder.isNotEmpty() || hdUpgradePendingOrder.isNotEmpty()
+                }
+                if (!hasMore) break else continue
+            }
+
+            if (isFastStage) {
+                if (nextItem.handle in _uiState.value.thumbnails) continue
+                val fastBytes = runCatching { active.getThumbnail(nextItem.handle) }.getOrNull()
+                val fastBmp = fastBytes?.let { decodeSampledBitmapWithExif(it, maxDim = 640) }
+                if (fastBmp != null) {
                     _uiState.update { state ->
-                        state.copy(thumbnails = state.thumbnails + (item.handle to bmp))
+                        state.copy(thumbnails = state.thumbnails + (nextItem.handle to fastBmp))
+                    }
+                    if (nextItem.kind == CameraMediaKind.RAW_NEF || nextItem.kind == CameraMediaKind.JPEG) {
+                        synchronized(thumbLock) {
+                            if (nextItem.handle !in hdUpgradedHandles) {
+                                hdUpgradePendingOrder.remove(nextItem.handle)
+                                hdUpgradePendingOrder.addLast(nextItem.handle)
+                            }
+                        }
+                    }
+                } else {
+                    val fallbackBytes = runCatching {
+                        active.getHdThumbnail(nextItem.handle, nextItem.kind, nextItem.sizeBytes)
+                    }.getOrNull()
+                    val fallbackBmp = fallbackBytes?.let { decodeSampledBitmapWithExif(it, maxDim = 640) }
+                    if (fallbackBmp != null) {
+                        synchronized(thumbLock) { hdUpgradedHandles.add(nextItem.handle) }
+                        _uiState.update { state ->
+                            state.copy(thumbnails = state.thumbnails + (nextItem.handle to fallbackBmp))
+                        }
+                    } else {
+                        _uiState.update { state ->
+                            state.copy(failedThumbnails = state.failedThumbnails + nextItem.handle)
+                        }
+                    }
+                }
+            } else {
+                val alreadyUpgraded = synchronized(thumbLock) { nextItem.handle in hdUpgradedHandles }
+                if (alreadyUpgraded) continue
+                val hdBytes = runCatching {
+                    active.getHdThumbnail(nextItem.handle, nextItem.kind, nextItem.sizeBytes)
+                }.getOrNull()
+                val hdBmp = hdBytes?.let { decodeSampledBitmapWithExif(it, maxDim = 640) }
+                synchronized(thumbLock) { hdUpgradedHandles.add(nextItem.handle) }
+                if (hdBmp != null && (hdBmp.width > 160 || hdBmp.height > 160)) {
+                    _uiState.update { state ->
+                        state.copy(thumbnails = state.thumbnails + (nextItem.handle to hdBmp))
                     }
                 }
             }
         }
     }
 
+    private fun resetThumbnailQueues() {
+        thumbWorkerJob?.cancel()
+        thumbWorkerJob = null
+        previewJob?.cancel()
+        previewJob = null
+        synchronized(thumbLock) {
+            thumbPendingOrder.clear()
+            hdUpgradePendingOrder.clear()
+            thumbItemMap.clear()
+            hdUpgradedHandles.clear()
+        }
+    }
+
     fun openLargePreview(item: CameraMediaItem) {
         val active = session ?: return
+        previewJob?.cancel()
         _uiState.update {
             it.copy(
                 activePreviewItem = item,
@@ -419,7 +555,9 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                 isLoadingPreview = true,
             )
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        refreshGradedPreview()
+        val targetHandle = item.handle
+        previewJob = viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val enriched = if (item.sizeBytes == 0L) {
                     runCatching { active.getObjectInfo(item.storageId, item.handle) }.getOrDefault(item)
@@ -430,23 +568,35 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                 val bmp = decodeSampledBitmapWithExif(bytes, maxDim = 2560)
                 _uiState.update { state ->
                     val updatedList = state.allMedia.map { m -> if (m.handle == enriched.handle) enriched else m }
-                    state.copy(
-                        allMedia = updatedList,
-                        activePreviewItem = enriched,
-                        previewBitmap = bmp ?: state.previewBitmap,
-                        isLoadingPreview = false,
-                    )
+                    if (state.activePreviewItem?.handle == targetHandle) {
+                        state.copy(
+                            allMedia = updatedList,
+                            activePreviewItem = enriched,
+                            previewBitmap = bmp ?: state.previewBitmap,
+                            isLoadingPreview = false,
+                        )
+                    } else {
+                        state.copy(allMedia = updatedList)
+                    }
                 }
-                refreshGradedPreview()
+                if (_uiState.value.activePreviewItem?.handle == targetHandle) {
+                    refreshGradedPreview()
+                }
             }.onFailure { err ->
-                _uiState.update {
-                    it.copy(isLoadingPreview = false, errorMessage = "高清预览加载失败: ${err.message}")
+                _uiState.update { state ->
+                    if (state.activePreviewItem?.handle == targetHandle) {
+                        state.copy(isLoadingPreview = false, errorMessage = "高清预览加载失败: ${err.message}")
+                    } else {
+                        state
+                    }
                 }
             }
         }
     }
 
     fun dismissPreview() {
+        previewJob?.cancel()
+        previewJob = null
         lutRenderJob?.cancel()
         _uiState.update {
             it.copy(
@@ -606,19 +756,34 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val (filename, bytes) = readDocumentBytes(uri, fallbackName = "custom.cube")
-                val preset = ColorGradingEngine.parseCubeBytes(bytes, filename)
+                val isNp3 = bytes.size >= 4 &&
+                    bytes[0] == 0x4E.toByte() &&
+                    bytes[1] == 0x43.toByte() &&
+                    bytes[2] == 0x50.toByte() &&
+                    bytes[3] == 0x00.toByte()
+                val preset = if (isNp3) {
+                    val parsed = bridge.parseNp3Preset(bytes)
+                    val title = filename.substringBeforeLast('.').ifBlank { parsed.name }
+                    ColorGradingEngine.fromNp3Preset(parsed, title)
+                } else {
+                    ColorGradingEngine.parseCubeBytes(bytes, filename)
+                }
                 _uiState.update { state ->
                     val nextList = state.colorPresets.filterNot { it.id == preset.id } + preset
                     state.copy(
                         colorPresets = nextList,
                         selectedColorPreset = preset,
                         isShowingOriginal = false,
-                        statusMessage = "已导入 .cube LUT「${preset.name}」",
+                        statusMessage = if (isNp3) {
+                            "已将尼康配方「${preset.name}」转为软件套色滤镜"
+                        } else {
+                            "已导入 .cube LUT「${preset.name}」"
+                        },
                     )
                 }
                 refreshGradedPreview()
             }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = "导入 .cube 失败: ${err.message}") }
+                _uiState.update { it.copy(errorMessage = "导入滤镜失败: ${err.message}") }
             }
         }
     }
@@ -691,14 +856,21 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     fun importNp3Uri(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val (_, bytes) = readDocumentBytes(uri, fallbackName = "preset.NP3")
+                val (filename, bytes) = readDocumentBytes(uri, fallbackName = "preset.NP3")
                 val parsed = bridge.parseNp3Preset(bytes)
-                _uiState.update {
-                    it.copy(
+                val title = filename.substringBeforeLast('.').ifBlank { parsed.name }
+                val preset = ColorGradingEngine.fromNp3Preset(parsed, title)
+                _uiState.update { state ->
+                    val nextList = state.colorPresets.filterNot { it.id == preset.id } + preset
+                    state.copy(
                         loadedNp3 = parsed,
-                        pcStatusMessage = "已解析 .NP3「${parsed.name}」(v${parsed.version})，请选择目标槽位写入",
+                        colorPresets = nextList,
+                        selectedColorPreset = preset,
+                        isShowingOriginal = false,
+                        pcStatusMessage = "已解析 .NP3「${parsed.name}」(v${parsed.version})并生成套色滤镜，可预览或写入机身",
                     )
                 }
+                refreshGradedPreview()
             }.onFailure { err ->
                 _uiState.update { it.copy(pcStatusMessage = "解析 .NP3 失败: ${err.message}") }
             }
@@ -819,6 +991,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun disconnect() {
+        resetThumbnailQueues()
         session?.close()
         session = null
         discovery.clearNetworkBinding()
@@ -830,6 +1003,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                 allMedia = emptyList(),
                 selectedHandles = emptySet(),
                 thumbnails = emptyMap(),
+                failedThumbnails = emptySet(),
                 activePreviewItem = null,
                 previewBitmap = null,
                 gradedPreviewBitmap = null,

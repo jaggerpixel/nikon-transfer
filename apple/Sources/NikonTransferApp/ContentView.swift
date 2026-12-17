@@ -666,6 +666,7 @@ struct ContentView: View {
                                 ContactSheetCard(
                                     item: item,
                                     image: vm.thumbnailCache[item.handle],
+                                    isThumbFailed: vm.failedThumbnailHandles.contains(item.handle),
                                     isFocused: vm.activeItem?.handle == item.handle,
                                     isSelected: vm.selectedHandles.contains(item.handle),
                                     isExported: vm.exportedHandles.contains(item.handle),
@@ -1563,6 +1564,19 @@ struct ContentView: View {
                                     }
                                     Spacer()
                                     Button {
+                                        vm.applyLoadedNp3ToPreview()
+                                    } label: {
+                                        Text("套色预览")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(StudioTheme.bgCardElevated)
+                                            .foregroundStyle(StudioTheme.nikonGold)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(StudioTheme.nikonGold.opacity(0.6), lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                    Button {
                                         vm.writeLoadedNp3ToSlot(slotIndex: vm.selectedPcSlotIndex)
                                     } label: {
                                         Text("写入机身 C\(vm.selectedPcSlotIndex)")
@@ -1927,6 +1941,7 @@ private struct ZoomableLoupeCanvas: View {
 private struct ContactSheetCard: View {
     let item: CameraMediaItem
     let image: NSImage?
+    let isThumbFailed: Bool
     let isFocused: Bool
     let isSelected: Bool
     let isExported: Bool
@@ -1946,6 +1961,10 @@ private struct ContactSheetCard: View {
                         .resizable()
                         .interpolation(.high)
                         .scaledToFill()
+                } else if isThumbFailed {
+                    Image(systemName: item.kind == .video ? "video" : "photo")
+                        .font(.system(size: 20))
+                        .foregroundStyle(StudioTheme.textMuted)
                 } else {
                     ProgressView().controlSize(.small)
                 }

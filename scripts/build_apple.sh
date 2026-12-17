@@ -89,6 +89,7 @@ swiftc \
   "$APPLE_GEN_DIR/nikon_ffi.swift"
 
 echo "[4/5] 对本地应用进行 Ad-hoc 签名以保证本地网络权限生效..."
+xattr -cr "$APP_DIR" || true
 codesign --force --deep --sign - "$APP_DIR"
 touch "$APP_DIR"
 

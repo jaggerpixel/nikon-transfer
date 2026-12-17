@@ -110,6 +110,7 @@ struct ParsedNp3Model: Sendable {
     let hue: Int8
     let sharpening: Int8
     let clarity: Int8
+    let lut17Rgb: [Float]
     let warnings: [String]
 }
 

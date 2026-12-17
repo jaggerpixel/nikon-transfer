@@ -50,6 +50,7 @@ private object UniFfiNikonBridge : NikonBridge {
             hue = res.hue.toInt(),
             sharpening = res.sharpening.toInt(),
             clarity = res.clarity.toInt(),
+            lut17Rgb = res.lut17Rgb.toFloatArray(),
             warnings = res.warnings,
         )
     }

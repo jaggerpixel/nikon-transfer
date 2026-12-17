@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
                     onSelectBundledRecipe = viewModel::selectBundledRecipe,
                     onWriteBuiltinPc = viewModel::writeBuiltinPcToSlot,
                     onWriteLoadedNp3 = viewModel::writeLoadedNp3ToSlot,
+                    onApplyLoadedNp3ToPreview = viewModel::applyLoadedNp3ToPreview,
                     onClearPcSlot = viewModel::clearPcSlot,
                 )
             }
